@@ -7,6 +7,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { EXPRESS_BUY_NOW_KEY } from "@/app/product/[slug]/product-client";
+import {
+  fetchGraphQLCached,
+  getCachedGraphQL,
+  preloadImageBatch,
+} from "@/lib/storefront-cache";
 import { SHOP_OPEN_FILTERS_EVENT } from "@/components/site-header";
 import ProtectedProductImage from "@/components/protected-product-image";
 import QuickSelectModal, {
@@ -39,19 +44,10 @@ interface GraphQLProduct extends QuickSelectProduct {
   } | null;
 }
 
-interface GraphQLResponse {
-  data?: {
-    products?: {
-      nodes: GraphQLProduct[];
-    };
+interface ShopProductsData {
+  products?: {
+    nodes: GraphQLProduct[];
   };
-  errors?: Array<{ message: string }>;
-}
-
-interface FetchResult {
-  key: string;
-  products: GraphQLProduct[];
-  error: string | null;
 }
 
 interface CategoryNode {
@@ -107,21 +103,16 @@ const PRODUCTS_QUERY: string = `
         ... on VariableProduct {
           price
           regularPrice
-          variations(first: 100) {
+          variations(first: 40) {
             nodes {
               id
               databaseId
-              name
               price
-              regularPrice
               ... on InventoriedProduct {
                 stockStatus
               }
               ... on ProductVariation {
                 purchasable
-              }
-              image {
-                sourceUrl
               }
               attributes {
                 nodes {
@@ -958,11 +949,11 @@ function ShopContent(): ReactNode {
 
   const [reloadKey, setReloadKey] = useState<number>(0);
 
-  const requestKey: string = `${searchTerm}|${reloadKey}`;
-  const [result, setResult] = useState<FetchResult | null>(null);
-  const loading: boolean = result === null || result.key !== requestKey;
-  const products: GraphQLProduct[] = !loading && result ? result.products : NO_PRODUCTS;
-  const error: string | null = !loading && result ? result.error : null;
+  const cacheKey: string = `shop:products:${isSearching ? searchTerm.toLowerCase() : "all"}`;
+
+  const [products, setProducts] = useState<GraphQLProduct[]>(NO_PRODUCTS);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
   const [wishlist, setWishlist] = useState<string[]>([]);
@@ -1013,48 +1004,48 @@ function ShopContent(): ReactNode {
 
   useEffect(() => {
     const controller = new AbortController();
-    const key: string = `${searchTerm}|${reloadKey}`;
+    const warm = reloadKey === 0 ? getCachedGraphQL<ShopProductsData>(cacheKey) : null;
+    if (warm?.products?.nodes) {
+      setProducts(warm.products.nodes);
+      setLoading(false);
+    }
+    const hasWarmCache = warm !== null;
 
     async function loadProducts(): Promise<void> {
       try {
-        const res = await fetch(API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: PRODUCTS_QUERY,
-            variables: { term: isSearching ? searchTerm : null },
-          }),
+        if (!hasWarmCache) setLoading(true);
+        setError(null);
+
+        const data = await fetchGraphQLCached<ShopProductsData>({
+          apiUrl: API_URL,
+          query: PRODUCTS_QUERY,
+          variables: { term: isSearching ? searchTerm : null },
+          cacheKey,
           signal: controller.signal,
+          forceRefresh: reloadKey > 0,
         });
 
-        if (!res.ok) {
-          throw new Error(`GraphQL request failed with status ${res.status}`);
-        }
-
-        const json: GraphQLResponse = await res.json();
-
-        if (json.errors && json.errors.length > 0) {
-          throw new Error(json.errors[0].message);
-        }
-
         if (!controller.signal.aborted) {
-          setResult({ key, products: json.data?.products?.nodes ?? [], error: null });
+          const list = data.products?.nodes ?? [];
+          setProducts(list);
+          preloadImageBatch(
+            list.map((p) => p.image?.sourceUrl),
+            PAGE_SIZE
+          );
         }
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        if (!controller.signal.aborted) {
-          setResult({
-            key,
-            products: [],
-            error: err instanceof Error ? err.message : "Unable to load products.",
-          });
+        if (!controller.signal.aborted && !hasWarmCache) {
+          setError(err instanceof Error ? err.message : "Unable to load products.");
         }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
     loadProducts();
     return () => controller.abort();
-  }, [reloadKey, searchTerm, isSearching]);
+  }, [reloadKey, searchTerm, isSearching, cacheKey]);
 
   useEffect(() => {
     if (!toast) return;

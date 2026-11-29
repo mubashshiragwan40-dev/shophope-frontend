@@ -7,6 +7,11 @@ import { useRouter } from "next/navigation";
 import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import { EXPRESS_BUY_NOW_KEY } from "@/app/product/[slug]/product-client";
+import {
+  fetchGraphQLCached,
+  getCachedGraphQL,
+  preloadImageBatch,
+} from "@/lib/storefront-cache";
 import ProtectedProductImage from "@/components/protected-product-image";
 import QuickSelectModal, {
   type QuickSelectAction,
@@ -29,13 +34,10 @@ interface GraphQLProduct extends QuickSelectProduct {
   productCategories: { nodes: GraphQLCategory[] } | null;
 }
 
-interface GraphQLResponse {
-  data?: {
-    products?: {
-      nodes: GraphQLProduct[];
-    };
+interface HomeProductsData {
+  products?: {
+    nodes: GraphQLProduct[];
   };
-  errors?: Array<{ message: string }>;
 }
 
 interface HeroSlide {
@@ -74,6 +76,8 @@ interface VideoTile {
 const API_URL: string =
   process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "https://backend.shophope.online/graphql";
 
+const HOME_CACHE_KEY: string = "home:products:16";
+
 const PRODUCTS_QUERY: string = `
   query GetProducts {
     products(first: 16) {
@@ -92,21 +96,16 @@ const PRODUCTS_QUERY: string = `
         ... on VariableProduct {
           price
           regularPrice
-          variations(first: 100) {
+          variations(first: 40) {
             nodes {
               id
               databaseId
-              name
               price
-              regularPrice
               ... on InventoriedProduct {
                 stockStatus
               }
               ... on ProductVariation {
                 purchasable
-              }
-              image {
-                sourceUrl
               }
               attributes {
                 nodes {
@@ -857,33 +856,37 @@ export default function HomePage(): ReactNode {
 
   useEffect(() => {
     const controller = new AbortController();
+    const warm = reloadKey === 0 ? getCachedGraphQL<HomeProductsData>(HOME_CACHE_KEY) : null;
+    if (warm?.products?.nodes) {
+      setProducts(warm.products.nodes);
+      setLoading(false);
+    }
+    const hasWarmCache = warm !== null;
 
     async function loadProducts(): Promise<void> {
       try {
-        setLoading(true);
+        if (!hasWarmCache) setLoading(true);
         setError(null);
 
-        const res = await fetch(API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: PRODUCTS_QUERY }),
+        const data = await fetchGraphQLCached<HomeProductsData>({
+          apiUrl: API_URL,
+          query: PRODUCTS_QUERY,
+          cacheKey: HOME_CACHE_KEY,
           signal: controller.signal,
+          forceRefresh: reloadKey > 0,
         });
 
-        if (!res.ok) {
-          throw new Error(`GraphQL request failed with status ${res.status}`);
-        }
-
-        const json: GraphQLResponse = await res.json();
-
-        if (json.errors && json.errors.length > 0) {
-          throw new Error(json.errors[0].message);
-        }
-
-        setProducts(json.data?.products?.nodes ?? []);
+        const list = data.products?.nodes ?? [];
+        setProducts(list);
+        preloadImageBatch(
+          list.map((p) => p.image?.sourceUrl),
+          8
+        );
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setError(err instanceof Error ? err.message : "Unable to load products.");
+        if (!hasWarmCache) {
+          setError(err instanceof Error ? err.message : "Unable to load products.");
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
