@@ -245,13 +245,23 @@ export default function QuickSelectModal({
     );
   }, [availableVariations, attributeGroups, selectedAttrs]);
 
-  // Partial match so selecting a Colour immediately updates the preview image before Size is picked
+  // Prefer variation with a distinct image when selecting color/attributes
   const previewVariation: QuickSelectVariation | null = useMemo(() => {
-    if (matchedVariation) return matchedVariation;
+    if (matchedVariation?.image?.sourceUrl) return matchedVariation;
     const activeEntries = Object.entries(selectedAttrs).filter(([, val]) => Boolean(val));
-    if (activeEntries.length === 0) return null;
+    if (activeEntries.length === 0) return matchedVariation;
+
+    const parentUrl = product?.image?.sourceUrl ?? "";
 
     return (
+      availableVariations.find(
+        (v) =>
+          Boolean(v.image?.sourceUrl) &&
+          v.image?.sourceUrl !== parentUrl &&
+          activeEntries.every(([attrName, chosenVal]) =>
+            variationMatchesAttr(v, attrName, chosenVal)
+          )
+      ) ??
       availableVariations.find(
         (v) =>
           Boolean(v.image?.sourceUrl) &&
@@ -264,9 +274,9 @@ export default function QuickSelectModal({
           variationMatchesAttr(v, attrName, chosenVal)
         )
       ) ??
-      null
+      matchedVariation
     );
-  }, [matchedVariation, availableVariations, selectedAttrs]);
+  }, [matchedVariation, availableVariations, selectedAttrs, product?.image?.sourceUrl]);
 
   if (!product || !action) return null;
 
@@ -339,8 +349,11 @@ export default function QuickSelectModal({
               {displayImage && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
+                  key={displayImage}
                   src={displayImage}
                   alt={product.name}
+                  loading="eager"
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               )}

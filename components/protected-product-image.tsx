@@ -1,7 +1,7 @@
 // components/protected-product-image.tsx
 "use client";
 
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 
 interface ProtectedProductImageProps {
   src: string | null | undefined;
@@ -18,11 +18,16 @@ export default function ProtectedProductImage({
   alt,
   className = "",
   imgClassName = "w-full h-full object-cover",
-  loading = "lazy",
+  loading = "eager",
   showWatermark = true,
   watermarkText = "SHOP & HOPE",
 }: ProtectedProductImageProps): ReactNode {
   const [imgFailed, setImgFailed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
   const showImage: boolean = Boolean(src) && !imgFailed;
 
   const blockContextMenu = (e: MouseEvent<HTMLDivElement>): void => {
@@ -38,9 +43,11 @@ export default function ProtectedProductImage({
       {showImage ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
+          key={src ?? "product-img"}
           src={src ?? undefined}
           alt={alt}
           loading={loading}
+          decoding="async"
           draggable={false}
           onError={() => setImgFailed(true)}
           className={imgClassName}
@@ -53,7 +60,16 @@ export default function ProtectedProductImage({
             role="img"
             aria-label="Product image placeholder"
           >
-            <rect x="62" y="40" width="76" height="76" rx="14" fill="#ffffff" stroke="#212529" strokeWidth="5" />
+            <rect
+              x="62"
+              y="40"
+              width="76"
+              height="76"
+              rx="14"
+              fill="#ffffff"
+              stroke="#212529"
+              strokeWidth="5"
+            />
             <rect x="76" y="22" width="48" height="20" rx="6" fill="#e91e63" />
             <circle cx="100" cy="80" r="16" fill="#fde4ec" />
           </svg>
