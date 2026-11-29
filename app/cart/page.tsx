@@ -61,44 +61,47 @@ function CartRow({
   const [imgFailed, setImgFailed] = useState<boolean>(false);
   const showImage: boolean = Boolean(item.image) && !imgFailed;
   const lineTotal: number = item.price * item.quantity;
+  const displayName: string = item.name?.trim() || "Product";
 
   return (
-    <div className="grid grid-cols-[72px_minmax(0,1fr)] md:grid-cols-[minmax(0,2fr)_1fr_1fr_1fr_40px] gap-3.5 sm:gap-4 md:gap-6 items-center py-5 sm:py-6 border-b border-[#f1f5f9]">
-      {/* Product */}
-      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+    <div className="grid grid-cols-[72px_minmax(0,1fr)] md:grid-cols-[minmax(0,2fr)_1fr_1fr_1fr_40px] gap-3 sm:gap-4 md:gap-6 items-start md:items-center py-4 sm:py-6 border-b border-[#f1f5f9] min-w-0">
+      {/* Thumbnail */}
+      <Link
+        href={`/product/${item.slug}`}
+        className="block w-[72px] h-[72px] shrink-0 bg-[#f8f9fa] border border-[#e9ecef] rounded-md overflow-hidden"
+      >
+        {showImage ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={item.image ?? undefined}
+            alt={displayName}
+            loading="eager"
+            decoding="async"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center bg-[#f8f9fa]">
+            <svg viewBox="0 0 200 150" className="max-h-[40px] w-auto" role="img" aria-label="Product image placeholder">
+              <rect x="62" y="40" width="76" height="76" rx="14" fill="#ffffff" stroke="#212529" strokeWidth="5" />
+              <rect x="76" y="22" width="48" height="20" rx="6" fill="#e91e63" />
+              <circle cx="100" cy="80" r="16" fill="#fde4ec" />
+            </svg>
+          </div>
+        )}
+      </Link>
+
+      {/* Product Title + Mobile Price */}
+      <div className="min-w-0 flex-1">
         <Link
           href={`/product/${item.slug}`}
-          className="block w-[72px] h-[72px] shrink-0 bg-[#f8f9fa] border border-[#f1f5f9] rounded-md overflow-hidden"
+          className="block text-[14px] sm:text-[15px] font-semibold leading-snug text-[#212529] hover:text-[#e91e63] transition-colors line-clamp-2 break-words"
         >
-          {showImage ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={item.image ?? undefined}
-              alt={item.name}
-              onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <svg viewBox="0 0 200 150" className="max-h-[40px] w-auto" role="img" aria-label="Product image placeholder">
-                <rect x="62" y="40" width="76" height="76" rx="14" fill="#ffffff" stroke="#212529" strokeWidth="5" />
-                <rect x="76" y="22" width="48" height="20" rx="6" fill="#e91e63" />
-                <circle cx="100" cy="80" r="16" fill="#fde4ec" />
-              </svg>
-            </div>
-          )}
+          {displayName}
         </Link>
-        <div className="min-w-0 flex-1">
-          <Link
-            href={`/product/${item.slug}`}
-            className="block text-[14px] sm:text-[15px] font-medium text-[#212529] hover:text-[#e91e63] transition-colors line-clamp-2 break-words"
-          >
-            {item.name}
-          </Link>
-          <p className="md:hidden mt-1 text-[13.5px] font-medium text-[#6c757d] whitespace-nowrap">
-            {formatKD(item.price)}
-          </p>
-        </div>
+        <p className="md:hidden mt-1 text-[13.5px] font-medium text-[#6c757d] whitespace-nowrap">
+          {formatKD(item.price)}
+        </p>
       </div>
 
       {/* Price (desktop) */}
@@ -107,14 +110,14 @@ function CartRow({
       </div>
 
       {/* Quantity */}
-      <div className="col-span-2 md:col-span-1 flex items-center">
-        <div className="flex items-center h-[40px] sm:h-[42px] border border-[#dee2e6] rounded-md w-fit bg-white">
+      <div className="col-span-2 md:col-span-1 flex items-center justify-between md:justify-start gap-3">
+        <div className="flex items-center h-[38px] sm:h-[42px] border border-[#dee2e6] rounded-md w-fit bg-white shrink-0">
           <button
             type="button"
-            aria-label={`Decrease quantity of ${item.name}`}
+            aria-label={`Decrease quantity of ${displayName}`}
             onClick={() => onQuantityChange(item.id, item.quantity - 1)}
             disabled={item.quantity <= 1}
-            className="w-8 h-8 text-[16px] text-[#212529] hover:text-[#e91e63] disabled:opacity-40 disabled:hover:text-[#212529]"
+            className="w-8 h-full text-[16px] text-[#212529] hover:text-[#e91e63] disabled:opacity-40 disabled:hover:text-[#212529]"
           >
             −
           </button>
@@ -123,11 +126,27 @@ function CartRow({
           </span>
           <button
             type="button"
-            aria-label={`Increase quantity of ${item.name}`}
+            aria-label={`Increase quantity of ${displayName}`}
             onClick={() => onQuantityChange(item.id, item.quantity + 1)}
-            className="w-8 h-8 text-[16px] text-[#212529] hover:text-[#e91e63]"
+            className="w-8 h-full text-[16px] text-[#212529] hover:text-[#e91e63]"
           >
             +
+          </button>
+        </div>
+
+        {/* Mobile inline subtotal + remove */}
+        <div className="flex md:hidden items-center gap-4 shrink-0">
+          <span className="text-[14px] font-bold text-[#e91e63] whitespace-nowrap">
+            {formatKD(lineTotal)}
+          </span>
+          <button
+            type="button"
+            onClick={() => onRemove(item.id)}
+            aria-label={`Remove ${displayName} from cart`}
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-[#6c757d] hover:text-[#e91e63] transition-colors whitespace-nowrap"
+          >
+            <TrashIcon />
+            <span>Remove</span>
           </button>
         </div>
       </div>
@@ -142,25 +161,10 @@ function CartRow({
         <button
           type="button"
           onClick={() => onRemove(item.id)}
-          aria-label={`Remove ${item.name} from cart`}
+          aria-label={`Remove ${displayName} from cart`}
           className="text-[#6c757d] hover:text-[#e91e63] transition-colors"
         >
           <TrashIcon />
-        </button>
-      </div>
-
-      {/* Mobile footer: line total and remove */}
-      <div className="md:hidden col-span-2 flex items-center justify-between gap-3 pt-0.5">
-        <span className="text-[14px] font-bold text-[#e91e63] whitespace-nowrap">
-          {formatKD(lineTotal)}
-        </span>
-        <button
-          type="button"
-          onClick={() => onRemove(item.id)}
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#6c757d] hover:text-[#e91e63] transition-colors shrink-0"
-        >
-          <TrashIcon />
-          <span>Remove</span>
         </button>
       </div>
     </div>
