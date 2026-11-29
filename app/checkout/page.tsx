@@ -545,10 +545,10 @@ function SectionCard({
     <section className="bg-white border border-[#f1f5f9] rounded-lg p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
         <h2 className="flex items-center gap-3 text-[16px] font-bold text-[#212529]">
-          <span className="w-7 h-7 rounded-full bg-[#e91e63] text-white text-[13px] font-bold flex items-center justify-center">
+          <span className="w-7 h-7 rounded-full bg-[#e91e63] text-white text-[13px] font-bold flex items-center justify-center shrink-0">
             {step}
           </span>
-          {title}
+          <span>{title}</span>
         </h2>
         {badge && (
           <span className="rounded-full bg-[#fff5f8] px-3 py-1 text-[12px] font-semibold text-[#e91e63]">
@@ -587,7 +587,7 @@ function OptionCard({
         onChange={onSelect}
         className="mt-1 accent-[#e91e63]"
       />
-      <span>
+      <span className="min-w-0">
         <span className="block text-[15px] font-semibold text-[#212529]">{title}</span>
         <span className="block mt-0.5 text-[13px] text-[#6c757d]">{description}</span>
       </span>
@@ -618,11 +618,11 @@ function OrderSummary({
   onRemove: (id: string) => void;
 }): ReactNode {
   return (
-    <aside className="lg:sticky lg:top-28 bg-[#f8f9fa] border border-[#f1f5f9] rounded-lg p-5 sm:p-6">
-      <div className="flex items-center justify-between pb-4 border-b border-[#dee2e6]">
+    <aside className="lg:sticky lg:top-28 bg-[#f8f9fa] border border-[#f1f5f9] rounded-lg p-5 sm:p-6 min-w-0">
+      <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#dee2e6]">
         <h2 className="text-[16px] font-bold uppercase tracking-wide">Order summary</h2>
         {isBuyNowMode && (
-          <span className="rounded bg-[#e91e63] px-2 py-0.5 text-[11px] font-bold uppercase text-white">
+          <span className="rounded bg-[#e91e63] px-2 py-0.5 text-[11px] font-bold uppercase text-white shrink-0">
             Buy Now
           </span>
         )}
@@ -638,9 +638,11 @@ function OrderSummary({
               ) : null}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-[14px] font-medium text-[#212529] line-clamp-2">{item.name}</p>
+              <p className="text-[14px] font-medium text-[#212529] line-clamp-2 break-words">
+                {item.name}
+              </p>
               <div className="mt-2 flex items-center justify-between gap-3">
-                <div className="flex items-center h-8 border border-[#dee2e6] rounded-md bg-white">
+                <div className="flex items-center h-8 border border-[#dee2e6] rounded-md bg-white shrink-0">
                   <button
                     type="button"
                     aria-label={`Decrease quantity of ${item.name}`}
@@ -650,7 +652,7 @@ function OrderSummary({
                   >
                     −
                   </button>
-                  <span className="w-7 text-center text-[13px] font-semibold" aria-live="polite">
+                  <span className="w-7 text-center text-[13px] font-semibold whitespace-nowrap" aria-live="polite">
                     {item.quantity}
                   </span>
                   <button
@@ -681,32 +683,32 @@ function OrderSummary({
       </ul>
 
       <dl className="mt-4 space-y-3 text-[14px]">
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-3">
           <dt className="text-[#6c757d]">Subtotal ({itemCount} {itemCount === 1 ? "item" : "items"})</dt>
-          <dd className="font-semibold text-[#212529]">{formatKD(subtotal)}</dd>
+          <dd className="font-semibold text-[#212529] whitespace-nowrap">{formatKD(subtotal)}</dd>
         </div>
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-3">
           <dt className="text-[#6c757d]">Delivery (Kuwait)</dt>
-          <dd className="font-semibold text-[#212529]">{formatKD(deliveryFee)}</dd>
+          <dd className="font-semibold text-[#212529] whitespace-nowrap">{formatKD(deliveryFee)}</dd>
         </div>
-        <div className="flex justify-between items-baseline pt-4 border-t border-[#dee2e6]">
+        <div className="flex justify-between items-baseline gap-3 pt-4 border-t border-[#dee2e6]">
           <dt className="text-[16px] font-bold text-[#212529]">Total</dt>
-          <dd className="text-[20px] font-bold text-[#e91e63]">{formatKD(total)}</dd>
+          <dd className="text-[20px] font-bold text-[#e91e63] whitespace-nowrap">{formatKD(total)}</dd>
         </div>
       </dl>
 
       <ul className="mt-5 space-y-2 text-[13px] text-[#6c757d]">
         <li className="flex items-center gap-2">
-          <span className="text-[#198754]">
+          <span className="text-[#198754] shrink-0">
             <LockIcon />
           </span>
-          Secure WhatsApp-confirmed checkout
+          <span>Secure WhatsApp-confirmed checkout</span>
         </li>
         <li className="flex items-center gap-2">
-          <span className="text-[#198754]">
+          <span className="text-[#198754] shrink-0">
             <CheckIcon size={16} />
           </span>
-          Cash on Delivery across all Kuwait Governorates
+          <span>Cash on Delivery across all Kuwait Governorates</span>
         </li>
       </ul>
     </aside>
@@ -819,20 +821,9 @@ function CheckoutContent(): ReactNode {
     });
   };
 
-  const handleGoogleFill = (): void => {
-    setSubmitError(null);
-    if (!GOOGLE_CLIENT_ID) {
-      setGoogleNotice(
-        "1-Click Fill with Google is ready (add NEXT_PUBLIC_GOOGLE_CLIENT_ID to enable popup). You can also fill the guest form directly below."
-      );
-      return;
-    }
-
+  const triggerGooglePrompt = (): boolean => {
     const gsi = window.google?.accounts?.id;
-    if (!gsi || !googleReady) {
-      setGoogleNotice("Loading Google one-tap helper... please try again in a second.");
-      return;
-    }
+    if (!gsi) return false;
 
     gsi.initialize({
       client_id: GOOGLE_CLIENT_ID,
@@ -867,6 +858,26 @@ function CheckoutContent(): ReactNode {
       },
     });
     gsi.prompt();
+    return true;
+  };
+
+  const handleGoogleFill = (): void => {
+    setSubmitError(null);
+    if (!GOOGLE_CLIENT_ID) {
+      setGoogleNotice("You can fill the guest checkout form directly below.");
+      return;
+    }
+
+    if (googleReady && triggerGooglePrompt()) {
+      return;
+    }
+
+    if (triggerGooglePrompt()) {
+      setGoogleReady(true);
+      return;
+    }
+
+    setGoogleNotice("Connecting to Google... please tap once more if the prompt does not appear.");
   };
 
   const handleGovernorateChange = (newGov: string): void => {
@@ -1035,9 +1046,9 @@ function CheckoutContent(): ReactNode {
       )}
 
       <section className="bg-[#f8f9fa] border-b border-[#f1f5f9]">
-        <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0 py-8 text-center">
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[#212529]">Checkout</h1>
-          <nav aria-label="Breadcrumb" className="mt-3 text-sm text-[#6c757d]">
+        <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0 py-6 sm:py-8 text-center">
+          <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#212529]">Checkout</h1>
+          <nav aria-label="Breadcrumb" className="mt-2.5 text-xs sm:text-sm text-[#6c757d]">
             <Link href="/" className="hover:text-[#e91e63] transition-colors">Home</Link>
             <span className="mx-2">/</span>
             <span className="text-[#212529]">Checkout</span>
@@ -1045,16 +1056,16 @@ function CheckoutContent(): ReactNode {
         </div>
       </section>
 
-      <section className="bg-white py-8 sm:py-10">
+      <section className="bg-white py-6 sm:py-10 pb-24 lg:pb-10">
         <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0">
-          <div className="mb-8">
+          <div className="mb-6 sm:mb-8">
             <CheckoutSteps current={currentStep} />
           </div>
 
           {!hydrated && (
             <div className="grid gap-8 lg:grid-cols-[1fr_380px]" aria-busy="true">
-              <div className="h-[600px] bg-[#f8f9fa] animate-pulse" />
-              <div className="h-[400px] bg-[#f8f9fa] animate-pulse" />
+              <div className="h-[600px] bg-[#f8f9fa] rounded-lg animate-pulse" />
+              <div className="h-[400px] bg-[#f8f9fa] rounded-lg animate-pulse" />
             </div>
           )}
 
@@ -1064,7 +1075,7 @@ function CheckoutContent(): ReactNode {
               <p className="mt-2 text-[14px] text-[#6c757d]">Add some products before checking out.</p>
               <Link
                 href="/shop"
-                className="mt-6 inline-flex h-12 px-8 items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-md transition-colors"
+                className="mt-6 inline-flex h-12 px-8 items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-md transition-colors whitespace-nowrap"
               >
                 Continue shopping
               </Link>
@@ -1087,13 +1098,13 @@ function CheckoutContent(): ReactNode {
               <div className="mt-8 flex flex-col sm:flex-row gap-3 justify-center">
                 <Link
                   href="/shop"
-                  className="h-12 px-8 inline-flex items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-md transition-colors"
+                  className="h-12 px-8 inline-flex items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-md transition-colors whitespace-nowrap"
                 >
                   Continue shopping
                 </Link>
                 <Link
                   href="/orders"
-                  className="h-12 px-8 inline-flex items-center justify-center border border-[#dee2e6] hover:border-[#e91e63] hover:text-[#e91e63] text-[14px] font-semibold uppercase rounded-md transition-colors"
+                  className="h-12 px-8 inline-flex items-center justify-center border border-[#dee2e6] hover:border-[#e91e63] hover:text-[#e91e63] text-[14px] font-semibold uppercase rounded-md transition-colors whitespace-nowrap"
                 >
                   Track order
                 </Link>
@@ -1103,10 +1114,9 @@ function CheckoutContent(): ReactNode {
 
           {hydrated && activeItems.length > 0 && !showSuccess && (
             <div className="grid gap-8 lg:grid-cols-[1fr_380px] items-start">
-              <div className="space-y-6">
-                {/* Dual Option Top Bar: 1-Click Fill with Google + Guest Form */}
+              <div className="space-y-6 min-w-0">
                 <div className="bg-[#f8f9fa] border border-[#f1f5f9] rounded-lg p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[14px] font-bold text-[#212529]">
                       Guest Checkout — No Account or Password Required
                     </p>
@@ -1120,7 +1130,7 @@ function CheckoutContent(): ReactNode {
                   <button
                     type="button"
                     onClick={handleGoogleFill}
-                    className="h-11 px-4 rounded-md border border-[#dee2e6] bg-white hover:bg-[#f1f3f5] text-[#212529] text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 transition-colors"
+                    className="h-11 px-4 rounded-md border border-[#dee2e6] bg-white hover:bg-[#f1f3f5] text-[#212529] text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 transition-colors whitespace-nowrap"
                   >
                     <GoogleIcon />
                     <span>1-Click Fill with Google</span>
@@ -1139,7 +1149,7 @@ function CheckoutContent(): ReactNode {
                       <div className="sm:col-span-2">
                         <FieldLabel htmlFor="phone">Kuwait WhatsApp Number</FieldLabel>
                         <div className="flex">
-                          <span className="inline-flex h-12 items-center rounded-l-md border border-r-0 border-[#dee2e6] bg-[#f8f9fa] px-4 text-[15px] font-semibold text-[#212529]">
+                          <span className="inline-flex h-12 items-center rounded-l-md border border-r-0 border-[#dee2e6] bg-[#f8f9fa] px-4 text-[15px] font-semibold text-[#212529] shrink-0">
                             +965
                           </span>
                           <input
@@ -1156,7 +1166,7 @@ function CheckoutContent(): ReactNode {
                             onChange={(e) =>
                               updateField("phone", e.target.value.replace(/\D/g, "").slice(0, 8))
                             }
-                            className={`${inputClass(Boolean(errors.phone))} rounded-l-none`}
+                            className={`${inputClass(Boolean(errors.phone))} rounded-l-none min-w-0`}
                           />
                         </div>
                         <FieldError id="phone-error" message={errors.phone} />
@@ -1282,7 +1292,10 @@ function CheckoutContent(): ReactNode {
 
                     <p className="mt-4 text-[13px] text-[#6c757d]">
                       Flat delivery fee across Kuwait:{" "}
-                      <span className="font-semibold text-[#212529]">{formatKD(DELIVERY_FEE_KD)}</span>.
+                      <span className="font-semibold text-[#212529] whitespace-nowrap">
+                        {formatKD(DELIVERY_FEE_KD)}
+                      </span>
+                      .
                     </p>
                   </SectionCard>
 
@@ -1322,7 +1335,7 @@ function CheckoutContent(): ReactNode {
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full h-14 bg-[#e91e63] hover:bg-[#c2185b] disabled:opacity-70 disabled:cursor-wait active:scale-[0.99] text-white text-[15px] font-bold uppercase tracking-wide rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] focus-visible:ring-offset-2"
+                      className="w-full h-14 bg-[#e91e63] hover:bg-[#c2185b] disabled:opacity-70 disabled:cursor-wait active:scale-[0.99] text-white text-[15px] font-bold uppercase tracking-wide rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] focus-visible:ring-offset-2 whitespace-nowrap"
                     >
                       {submitting ? "Placing order..." : `Place order · ${formatKD(total)}`}
                     </button>
