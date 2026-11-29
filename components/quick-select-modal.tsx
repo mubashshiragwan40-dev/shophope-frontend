@@ -12,9 +12,9 @@ export interface QuickSelectVariationAttr {
 export interface QuickSelectVariation {
   id: string;
   databaseId: number;
-  name: string;
+  name?: string;
   price: string | null;
-  regularPrice: string | null;
+  regularPrice?: string | null;
   stockStatus?: string | null;
   purchasable?: boolean | null;
   image?: { sourceUrl: string } | null;
@@ -27,7 +27,7 @@ export interface QuickSelectProduct {
   name: string;
   slug: string;
   price: string | null;
-  regularPrice: string | null;
+  regularPrice?: string | null;
   image: { sourceUrl: string } | null;
   variations?: { nodes: QuickSelectVariation[] } | null;
 }
@@ -245,11 +245,41 @@ export default function QuickSelectModal({
     );
   }, [availableVariations, attributeGroups, selectedAttrs]);
 
+  // Partial match so selecting a Colour immediately updates the preview image before Size is picked
+  const previewVariation: QuickSelectVariation | null = useMemo(() => {
+    if (matchedVariation) return matchedVariation;
+    const activeEntries = Object.entries(selectedAttrs).filter(([, val]) => Boolean(val));
+    if (activeEntries.length === 0) return null;
+
+    return (
+      availableVariations.find(
+        (v) =>
+          Boolean(v.image?.sourceUrl) &&
+          activeEntries.every(([attrName, chosenVal]) =>
+            variationMatchesAttr(v, attrName, chosenVal)
+          )
+      ) ??
+      availableVariations.find((v) =>
+        activeEntries.every(([attrName, chosenVal]) =>
+          variationMatchesAttr(v, attrName, chosenVal)
+        )
+      ) ??
+      null
+    );
+  }, [matchedVariation, availableVariations, selectedAttrs]);
+
   if (!product || !action) return null;
 
-  const displayImage = matchedVariation?.image?.sourceUrl || product.image?.sourceUrl || null;
+  const displayImage =
+    matchedVariation?.image?.sourceUrl ||
+    previewVariation?.image?.sourceUrl ||
+    product.image?.sourceUrl ||
+    null;
   const displayPriceNum =
-    parseAmount(matchedVariation?.price) ?? parseAmount(product.price) ?? 0;
+    parseAmount(matchedVariation?.price) ??
+    parseAmount(previewVariation?.price) ??
+    parseAmount(product.price) ??
+    0;
 
   const handleConfirmClick = (): void => {
     if (!matchedVariation) {
@@ -257,9 +287,20 @@ export default function QuickSelectModal({
       return;
     }
     setValidationError(null);
+    const derivedName =
+      matchedVariation.name ||
+      Object.values(selectedAttrs)
+        .filter(Boolean)
+        .map(formatLabel)
+        .join(" - ");
+
     onConfirm({
       product,
-      variation: matchedVariation,
+      variation: {
+        ...matchedVariation,
+        name: derivedName,
+        image: matchedVariation.image ?? previewVariation?.image ?? product.image,
+      },
       unitPrice: displayPriceNum,
       action,
     });

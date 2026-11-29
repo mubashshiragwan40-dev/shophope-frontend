@@ -76,7 +76,7 @@ interface VideoTile {
 const API_URL: string =
   process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "https://backend.shophope.online/graphql";
 
-const HOME_CACHE_KEY: string = "home:products:16";
+const HOME_CACHE_KEY: string = "home:products:v2:16";
 
 const PRODUCTS_QUERY: string = `
   query GetProducts {
@@ -106,6 +106,9 @@ const PRODUCTS_QUERY: string = `
               }
               ... on ProductVariation {
                 purchasable
+              }
+              image {
+                sourceUrl
               }
               attributes {
                 nodes {
@@ -233,7 +236,10 @@ function parseAmount(html: string | null | undefined): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-function getDiscountPercent(price: string | null, regularPrice: string | null): number | null {
+function getDiscountPercent(
+  price: string | null,
+  regularPrice: string | null | undefined
+): number | null {
   const current = parseAmount(price);
   const regular = parseAmount(regularPrice);
   if (current === null || regular === null || regular <= current) return null;
@@ -992,7 +998,7 @@ export default function HomePage(): ReactNode {
     action: QuickSelectAction;
   }): void => {
     const variationIdStr = String(variation.databaseId);
-    const fullName = `${product.name} — ${variation.name}`;
+    const fullName = variation.name ? `${product.name} — ${variation.name}` : product.name;
     const imgUrl = variation.image?.sourceUrl || product.image?.sourceUrl || null;
 
     setQuickSelectProduct(null);

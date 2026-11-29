@@ -15,6 +15,11 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
+import {
+  fetchGraphQLCached,
+  getCachedGraphQL,
+  preloadImageBatch,
+} from "@/lib/storefront-cache";
 import { trackMetaEvent } from "@/components/meta-pixel";
 import ProtectedProductImage from "@/components/protected-product-image";
 import QuickSelectModal, {
@@ -52,14 +57,12 @@ interface GraphQLProduct extends QuickSelectProduct {
   variations?: { nodes: GraphQLVariation[] } | null;
 }
 
-interface ProductResponse {
-  data?: { product?: GraphQLProduct | null };
-  errors?: Array<{ message: string }>;
+interface ProductData {
+  product?: GraphQLProduct | null;
 }
 
-interface ProductsResponse {
-  data?: { products?: { nodes: GraphQLProduct[] } };
-  errors?: Array<{ message: string }>;
+interface ProductsData {
+  products?: { nodes: GraphQLProduct[] };
 }
 
 interface InfoItem {
@@ -73,6 +76,8 @@ interface InfoItem {
    ============================================================ */
 const API_URL: string =
   process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "https://backend.shophope.online/graphql";
+
+const RELATED_CACHE_KEY: string = "product:related:8";
 
 const PRODUCT_QUERY: string = `
   query GetProduct($slug: ID!) {
@@ -90,7 +95,7 @@ const PRODUCT_QUERY: string = `
       ... on VariableProduct {
         price
         regularPrice
-        variations(first: 100) {
+        variations(first: 40) {
           nodes {
             id
             databaseId
@@ -557,61 +562,87 @@ export default function ProductClient(): ReactNode {
     });
   }, [product]);
 
+  // Load main product with client cache so repeat views open immediately
   useEffect(() => {
     if (!slug) return;
     const controller = new AbortController();
+    const productCacheKey = `product:detail:${slug}`;
+    const warm = reloadKey === 0 ? getCachedGraphQL<ProductData>(productCacheKey) : null;
 
-    async function loadProduct(): Promise<void> {
+    if (warm?.product) {
+      setProduct(warm.product);
+      setLoading(false);
+    }
+    const hasWarmCache = Boolean(warm?.product);
+
+    async function loadMainProduct(): Promise<void> {
       try {
-        setLoading(true);
+        if (!hasWarmCache) setLoading(true);
         setError(null);
 
-        const [productRes, relatedRes] = await Promise.all([
-          fetch(API_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ query: PRODUCT_QUERY, variables: { slug } }),
-            signal: controller.signal,
-          }),
-          fetch(API_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ query: RELATED_QUERY }),
-            signal: controller.signal,
-          }),
-        ]);
+        const data = await fetchGraphQLCached<ProductData>({
+          apiUrl: API_URL,
+          query: PRODUCT_QUERY,
+          variables: { slug },
+          cacheKey: productCacheKey,
+          signal: controller.signal,
+          forceRefresh: reloadKey > 0,
+        });
 
-        if (!productRes.ok) throw new Error(`GraphQL request failed with status ${productRes.status}`);
-
-        const productJson: ProductResponse = await productRes.json();
-        if (productJson.errors && productJson.errors.length > 0) {
-          throw new Error(productJson.errors[0].message);
-        }
-
-        const found: GraphQLProduct | null = productJson.data?.product ?? null;
+        const found: GraphQLProduct | null = data.product ?? null;
         if (!found) throw new Error("Product not found.");
-        setProduct(found);
-        setSelectedAttrs({});
-        setQuickSelectAction(null);
-        setQuantity(1);
-        setDescExpanded(false);
 
-        if (relatedRes.ok) {
-          const relatedJson: ProductsResponse = await relatedRes.json();
-          const nodes: GraphQLProduct[] = relatedJson.data?.products?.nodes ?? [];
-          setRelated(nodes.filter((p) => p.slug !== found.slug).slice(0, 4));
+        if (!controller.signal.aborted) {
+          setProduct(found);
+          setSelectedAttrs({});
+          setQuickSelectAction(null);
+          setQuantity(1);
+          setDescExpanded(false);
         }
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setError(err instanceof Error ? err.message : "Unable to load product.");
+        if (!controller.signal.aborted && !hasWarmCache) {
+          setError(err instanceof Error ? err.message : "Unable to load product.");
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     }
 
-    loadProduct();
+    loadMainProduct();
     return () => controller.abort();
   }, [slug, reloadKey]);
+
+  // Load related products independently in the background without blocking main product render
+  useEffect(() => {
+    if (!slug) return;
+    const controller = new AbortController();
+
+    async function loadRelated(): Promise<void> {
+      try {
+        const data = await fetchGraphQLCached<ProductsData>({
+          apiUrl: API_URL,
+          query: RELATED_QUERY,
+          cacheKey: RELATED_CACHE_KEY,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          const nodes = data.products?.nodes ?? [];
+          const filtered = nodes.filter((p) => p.slug !== slug).slice(0, 4);
+          setRelated(filtered);
+          preloadImageBatch(
+            filtered.map((p) => p.image?.sourceUrl),
+            4
+          );
+        }
+      } catch {
+        // Non-critical related products failure
+      }
+    }
+
+    loadRelated();
+    return () => controller.abort();
+  }, [slug]);
 
   useEffect(() => {
     if (!toast) return;
@@ -717,11 +748,40 @@ export default function ProductClient(): ReactNode {
     return exact ?? null;
   }, [variations, attributeGroups, selectedAttrs]);
 
-  const activePrice: string | null = matchedVariation?.price || product?.price || null;
+  const previewVariation: GraphQLVariation | null = useMemo(() => {
+    if (matchedVariation) return matchedVariation;
+    const activeEntries = Object.entries(selectedAttrs).filter(([, val]) => Boolean(val));
+    if (activeEntries.length === 0) return null;
+
+    return (
+      variations.find(
+        (v) =>
+          Boolean(v.image?.sourceUrl) &&
+          activeEntries.every(([attrName, chosenVal]) =>
+            variationMatchesAttr(v, attrName, chosenVal)
+          )
+      ) ??
+      variations.find((v) =>
+        activeEntries.every(([attrName, chosenVal]) =>
+          variationMatchesAttr(v, attrName, chosenVal)
+        )
+      ) ??
+      null
+    );
+  }, [matchedVariation, variations, selectedAttrs]);
+
+  const activePrice: string | null =
+    matchedVariation?.price || previewVariation?.price || product?.price || null;
   const activeRegularPrice: string | null =
-    matchedVariation?.regularPrice || product?.regularPrice || null;
+    matchedVariation?.regularPrice ||
+    previewVariation?.regularPrice ||
+    product?.regularPrice ||
+    null;
   const activeImage: string | null =
-    matchedVariation?.image?.sourceUrl || product?.image?.sourceUrl || null;
+    matchedVariation?.image?.sourceUrl ||
+    previewVariation?.image?.sourceUrl ||
+    product?.image?.sourceUrl ||
+    null;
   const activeCartId: string = matchedVariation
     ? String(matchedVariation.databaseId)
     : String(product?.databaseId ?? "");
@@ -864,7 +924,7 @@ export default function ProductClient(): ReactNode {
     setQuickSelectAction(null);
 
     const varIdStr = String(variation.databaseId);
-    const fullName = `${product.name} — ${variation.name}`;
+    const fullName = variation.name ? `${product.name} — ${variation.name}` : product.name;
     const imgUrl = variation.image?.sourceUrl || product.image?.sourceUrl || null;
 
     if (action === "buy_now") {

@@ -114,6 +114,9 @@ const PRODUCTS_QUERY: string = `
               ... on ProductVariation {
                 purchasable
               }
+              image {
+                sourceUrl
+              }
               attributes {
                 nodes {
                   name
@@ -190,7 +193,10 @@ function parseAmount(html: string | null | undefined): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-function getDiscountPercent(price: string | null, regularPrice: string | null): number | null {
+function getDiscountPercent(
+  price: string | null | undefined,
+  regularPrice: string | null | undefined
+): number | null {
   const current = parseAmount(price);
   const regular = parseAmount(regularPrice);
   if (current === null || regular === null || regular <= current) return null;
@@ -949,7 +955,7 @@ function ShopContent(): ReactNode {
 
   const [reloadKey, setReloadKey] = useState<number>(0);
 
-  const cacheKey: string = `shop:products:${isSearching ? searchTerm.toLowerCase() : "all"}`;
+  const cacheKey: string = `shop:products:v2:${isSearching ? searchTerm.toLowerCase() : "all"}`;
 
   const [products, setProducts] = useState<GraphQLProduct[]>(NO_PRODUCTS);
   const [loading, setLoading] = useState<boolean>(true);
@@ -1317,7 +1323,7 @@ function ShopContent(): ReactNode {
     action: QuickSelectAction;
   }): void => {
     const variationIdStr = String(variation.databaseId);
-    const fullName = `${product.name} — ${variation.name}`;
+    const fullName = variation.name ? `${product.name} — ${variation.name}` : product.name;
     const imgUrl = variation.image?.sourceUrl || product.image?.sourceUrl || null;
 
     setQuickSelectProduct(null);
