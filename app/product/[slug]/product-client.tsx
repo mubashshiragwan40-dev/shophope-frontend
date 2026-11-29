@@ -17,6 +17,11 @@ import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import { trackMetaEvent } from "@/components/meta-pixel";
 import ProtectedProductImage from "@/components/protected-product-image";
+import QuickSelectModal, {
+  type QuickSelectAction,
+  type QuickSelectProduct,
+  type QuickSelectVariation,
+} from "@/components/quick-select-modal";
 
 /* ============================================================
    TYPES
@@ -38,16 +43,10 @@ interface GraphQLVariation {
   attributes: { nodes: VariationAttribute[] } | null;
 }
 
-interface GraphQLProduct {
-  id: string;
-  databaseId: number;
-  name: string;
-  slug: string;
+interface GraphQLProduct extends QuickSelectProduct {
   description: string | null;
   shortDescription: string | null;
-  price?: string | null;
-  regularPrice?: string | null;
-  image: { sourceUrl: string } | null;
+  regularPrice: string | null;
   productCategories: { nodes: Array<{ name: string; slug: string }> } | null;
   productTags: { nodes: Array<{ name: string; slug: string }> } | null;
   variations?: { nodes: GraphQLVariation[] } | null;
@@ -501,6 +500,7 @@ export default function ProductClient(): ReactNode {
   const [isWishlisted, setIsWishlisted] = useState<boolean>(false);
   const [descExpanded, setDescExpanded] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [quickSelectAction, setQuickSelectAction] = useState<QuickSelectAction | null>(null);
   const trackedViewIdRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -568,6 +568,7 @@ export default function ProductClient(): ReactNode {
         if (!found) throw new Error("Product not found.");
         setProduct(found);
         setSelectedAttrs({});
+        setQuickSelectAction(null);
         setQuantity(1);
         setDescExpanded(false);
 
@@ -716,7 +717,7 @@ export default function ProductClient(): ReactNode {
   const shortDescText: string = stripHtml(product?.shortDescription);
   const descriptionText: string = stripHtml(product?.description) || shortDescText;
 
-  const missingOption: boolean = attributeGroups.length > 0 && !matchedVariation;
+  const missingOption: boolean = variations.length > 0 && !matchedVariation;
 
   const infoItems: InfoItem[] = [
     {
@@ -741,45 +742,36 @@ export default function ProductClient(): ReactNode {
     },
   ];
 
-  const handleAddToCart = (): void => {
+  const commitAddToCart = (itemId: string, itemName: string, imgUrl: string | null, unitPrice: number): void => {
     if (!product) return;
-    if (missingOption) {
-      setToast("Please select all options first");
-      return;
-    }
-    const unitPrice = numericPrice ?? 0;
     addToCart(
       {
-        id: activeCartId,
+        id: itemId,
         slug: product.slug,
-        name: activeCartName,
-        image: activeImage,
+        name: itemName,
+        image: imgUrl,
         price: unitPrice,
       },
       quantity
     );
     trackMetaEvent("AddToCart", {
-      content_ids: [activeCartId],
-      content_name: activeCartName,
+      content_ids: [itemId],
+      content_name: itemName,
       content_type: "product",
       value: Number((unitPrice * quantity).toFixed(3)),
       currency: "KWD",
     });
-    setToast(`Added ${quantity} × ${activeCartName}`);
+    setToast(`Added ${quantity} × ${itemName}`);
   };
 
-  const handleBuyNow = (): void => {
-    if (!product || numericPrice === null) return;
-    if (missingOption) {
-      setToast("Please select all options first");
-      return;
-    }
+  const commitBuyNow = (itemId: string, itemName: string, imgUrl: string | null, unitPrice: number): void => {
+    if (!product) return;
     const expressItem: CartItem = {
-      id: activeCartId,
+      id: itemId,
       slug: product.slug,
-      name: activeCartName,
-      image: activeImage,
-      price: numericPrice,
+      name: itemName,
+      image: imgUrl,
+      price: unitPrice,
       quantity,
     };
     try {
@@ -797,14 +789,65 @@ export default function ProductClient(): ReactNode {
       );
     }
     trackMetaEvent("InitiateCheckout", {
-      content_ids: [activeCartId],
-      content_name: activeCartName,
+      content_ids: [itemId],
+      content_name: itemName,
       content_type: "product",
-      value: Number((numericPrice * quantity).toFixed(3)),
+      value: Number((unitPrice * quantity).toFixed(3)),
       currency: "KWD",
       num_items: quantity,
     });
     router.push("/checkout?mode=buy_now");
+  };
+
+  const handleAddToCart = (): void => {
+    if (!product) return;
+    if (missingOption) {
+      setQuickSelectAction("cart");
+      return;
+    }
+    commitAddToCart(activeCartId, activeCartName, activeImage, numericPrice ?? 0);
+  };
+
+  const handleBuyNow = (): void => {
+    if (!product) return;
+    if (missingOption) {
+      setQuickSelectAction("buy_now");
+      return;
+    }
+    if (numericPrice === null) return;
+    commitBuyNow(activeCartId, activeCartName, activeImage, numericPrice);
+  };
+
+  const handleQuickSelectConfirm = ({
+    variation,
+    unitPrice,
+    action,
+  }: {
+    product: QuickSelectProduct;
+    variation: QuickSelectVariation;
+    unitPrice: number;
+    action: QuickSelectAction;
+  }): void => {
+    if (!product) return;
+
+    const nextAttrs: Record<string, string> = {};
+    for (const attr of variation.attributes?.nodes ?? []) {
+      if (attr.name && attr.value) {
+        nextAttrs[attr.name] = attr.value;
+      }
+    }
+    setSelectedAttrs(nextAttrs);
+    setQuickSelectAction(null);
+
+    const varIdStr = String(variation.databaseId);
+    const fullName = `${product.name} — ${variation.name}`;
+    const imgUrl = variation.image?.sourceUrl || product.image?.sourceUrl || null;
+
+    if (action === "buy_now") {
+      commitBuyNow(varIdStr, fullName, imgUrl, unitPrice);
+    } else {
+      commitAddToCart(varIdStr, fullName, imgUrl, unitPrice);
+    }
   };
 
   const handleToggleWishlist = (): void => {
@@ -1022,7 +1065,7 @@ export default function ProductClient(): ReactNode {
                     <button
                       type="button"
                       onClick={handleAddToCart}
-                      disabled={numericPrice === null}
+                      disabled={numericPrice === null && variations.length === 0}
                       className="flex-1 min-w-0 h-11 px-3 sm:px-5 border border-[#212529] bg-white hover:bg-[#f8f9fa] disabled:opacity-45 text-[#212529] text-xs sm:text-sm font-semibold uppercase tracking-wide rounded-lg transition-colors whitespace-nowrap"
                     >
                       Add to cart
@@ -1043,7 +1086,7 @@ export default function ProductClient(): ReactNode {
                     </button>
                   </div>
 
-                  {numericPrice !== null && (
+                  {(numericPrice !== null || variations.length > 0) && (
                     <button
                       type="button"
                       onClick={handleBuyNow}
@@ -1097,15 +1140,24 @@ export default function ProductClient(): ReactNode {
         </>
       )}
 
+      <QuickSelectModal
+        product={product}
+        action={quickSelectAction}
+        onClose={() => setQuickSelectAction(null)}
+        onConfirm={handleQuickSelectConfirm}
+      />
+
       {/* Strictly docked mobile bottom sticky action bar */}
-      {!loading && !error && product && numericPrice !== null && (
+      {!loading && !error && product && (numericPrice !== null || variations.length > 0) && (
         <div
           style={{ position: "fixed", bottom: 0, left: 0, width: "100%", margin: 0, zIndex: 9999 }}
           className="lg:hidden bg-[#ffffff] border-t border-[#dee2e6] shadow-[0_-4px_16px_rgba(33,37,41,0.1)] px-4 py-2.5 flex items-center justify-between gap-2.5"
         >
           <div className="min-w-0">
             <p className="text-[11px] text-[#6c757d] truncate">{product.name}</p>
-            <p className="text-sm font-bold text-[#212529]">{formatKD(numericPrice)}</p>
+            <p className="text-sm font-bold text-[#212529]">
+              {numericPrice !== null ? formatKD(numericPrice) : "Select options"}
+            </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
