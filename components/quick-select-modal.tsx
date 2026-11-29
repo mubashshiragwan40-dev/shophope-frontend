@@ -118,6 +118,21 @@ export default function QuickSelectModal({
     [product]
   );
 
+  // Preload all available variation thumbnails as soon as the modal opens
+  useEffect(() => {
+    if (!product || !action || typeof window === "undefined") return;
+    const urls = new Set<string>();
+    if (product.image?.sourceUrl) urls.add(product.image.sourceUrl);
+    for (const v of availableVariations) {
+      if (v.image?.sourceUrl) urls.add(v.image.sourceUrl);
+    }
+    urls.forEach((src) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = src;
+    });
+  }, [product, action, availableVariations]);
+
   const attributeNames: string[] = useMemo(() => {
     const names: string[] = [];
     const seen = new Set<string>();
@@ -168,7 +183,6 @@ export default function QuickSelectModal({
     });
   }, [availableVariations, attributeNames, selectedAttrs]);
 
-  // Reset or auto-select sensible defaults when modal opens for a product
   useEffect(() => {
     if (!product || !action) return;
     setValidationError(null);
@@ -182,7 +196,6 @@ export default function QuickSelectModal({
     setSelectedAttrs(initial);
   }, [product?.id, action]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Clear invalid selected options when color changes
   useEffect(() => {
     if (attributeGroups.length === 0) return;
     setSelectedAttrs((prev) => {

@@ -249,6 +249,21 @@ function formatOptionLabel(raw: string): string {
   return cleaned.replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+function preloadImageUrls(urls: Iterable<string | null | undefined>): void {
+  if (typeof window === "undefined") return;
+  const unique = new Set<string>();
+  for (const url of urls) {
+    if (typeof url === "string" && url.trim().length > 0) {
+      unique.add(url.trim());
+    }
+  }
+  unique.forEach((src) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.src = src;
+  });
+}
+
 /* ============================================================
    ICONS
    ============================================================ */
@@ -513,6 +528,15 @@ export default function ProductClient(): ReactNode {
       window.removeEventListener(WISHLIST_EVENT, sync);
       window.removeEventListener("storage", sync);
     };
+  }, [product]);
+
+  // Preload all variation and main product images so color switches render immediately
+  useEffect(() => {
+    if (!product) return;
+    preloadImageUrls([
+      product.image?.sourceUrl,
+      ...(product.variations?.nodes ?? []).map((v) => v.image?.sourceUrl),
+    ]);
   }, [product]);
 
   useEffect(() => {
