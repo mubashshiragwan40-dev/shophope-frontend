@@ -17,9 +17,9 @@ const LOGO_SRC: string = "/logo.png";
 export const SHOP_OPEN_FILTERS_EVENT: string = "shophope-open-shop-filters";
 
 const NAV_LINKS: Array<{ label: string; href: string }> = [
-  { label: "HOME", href: "/" },
-  { label: "SHOP", href: "/shop" },
-  { label: "TRACK ORDER", href: "/orders" },
+  { label: "Home", href: "/" },
+  { label: "Shop", href: "/shop" },
+  { label: "Track Order", href: "/orders" },
 ];
 
 const MOBILE_MENU_ID: string = "mobile-menu";
@@ -29,15 +29,15 @@ const MOBILE_MENU_ID: string = "mobile-menu";
    ============================================================ */
 function BurgerIcon(): ReactNode {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-      <path d="M3 6h18M3 12h18M3 18h18" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+      <path d="M4 7h16M4 12h16M4 17h16" />
     </svg>
   );
 }
 
 function CloseIcon(): ReactNode {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
       <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
@@ -45,7 +45,7 @@ function CloseIcon(): ReactNode {
 
 function UserIcon(): ReactNode {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M20 21a8 8 0 0 0-16 0" />
       <circle cx="12" cy="7" r="4" />
     </svg>
@@ -54,7 +54,7 @@ function UserIcon(): ReactNode {
 
 function SearchIcon(): ReactNode {
   return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-3.5-3.5" />
     </svg>
@@ -63,7 +63,7 @@ function SearchIcon(): ReactNode {
 
 function HeartIcon(): ReactNode {
   return (
-    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8Z" />
     </svg>
   );
@@ -71,7 +71,7 @@ function HeartIcon(): ReactNode {
 
 function BasketIcon(): ReactNode {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
       <path d="M3 6h18" />
       <path d="M16 10a4 4 0 0 1-8 0" />
@@ -81,7 +81,7 @@ function BasketIcon(): ReactNode {
 
 function FilterGlyph(): ReactNode {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
     </svg>
   );
@@ -155,7 +155,7 @@ export default function SiteHeader(): ReactNode {
 
   const cartCount: number = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal: number = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const accountLabel: string = isLoggedIn ? "MY ACCOUNT" : "LOGIN / REGISTER";
+  const accountLabel: string = isLoggedIn ? "My Account" : "Login / Register";
   const isShopPage: boolean = pathname === "/shop";
   const isProductPage: boolean = pathname.startsWith("/product/");
 
@@ -168,63 +168,66 @@ export default function SiteHeader(): ReactNode {
 
   return (
     <>
-      <header className="sticky top-0 z-50 w-full bg-white border-b border-[#f1f5f9]">
-        <div className="w-full h-[76px] md:h-[90px] px-4 lg:px-5 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-50 w-full bg-white/95 backdrop-blur-sm border-b border-[#e9ecef]">
+        <div className="max-w-[1280px] mx-auto h-[72px] md:h-[78px] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           {/* Left: Burger on mobile, Logo on desktop */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               aria-label={menuOpen ? "Close menu" : "Open menu"}
               aria-expanded={menuOpen}
               aria-controls={MOBILE_MENU_ID}
               onClick={() => setMenuOpen((prev: boolean) => !prev)}
-              className="md:hidden w-10 h-10 inline-flex items-center justify-center text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded-md"
+              className="md:hidden w-9 h-9 inline-flex items-center justify-center text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded-lg"
             >
               {menuOpen ? <CloseIcon /> : <BurgerIcon />}
             </button>
 
             <Link
               href="/"
-              className="hidden md:flex items-center shrink-0 h-full rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
+              className="hidden md:flex items-center shrink-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
               aria-label="Shop & Hope home"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={LOGO_SRC} alt="" className="h-[72px] w-auto max-w-[200px] object-contain" />
+              <img src={LOGO_SRC} alt="" className="h-[58px] w-auto max-w-[180px] object-contain" />
             </Link>
           </div>
 
           {/* Center on mobile: Logo | Desktop: Nav links */}
           <Link
             href="/"
-            className="md:hidden flex items-center justify-center min-w-0 shrink rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
+            className="md:hidden flex items-center justify-center min-w-0 shrink rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
             aria-label="Shop & Hope home"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={LOGO_SRC} alt="Shop & Hope" className="h-[46px] sm:h-[52px] w-auto max-w-[132px] sm:max-w-[150px] object-contain" />
+            <img src={LOGO_SRC} alt="Shop & Hope" className="h-[44px] w-auto max-w-[128px] object-contain" />
           </Link>
 
-          <nav className="hidden md:flex items-center gap-8 h-full" aria-label="Main navigation">
-            {NAV_LINKS.map((link) => (
-              <Link
-                key={link.href}
-                href={link.href}
-                aria-current={isActive(link.href) ? "page" : undefined}
-                className={`text-[16px] font-medium uppercase transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
-                  isActive(link.href) ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
-                }`}
-              >
-                {link.label}
-              </Link>
-            ))}
+          <nav className="hidden md:flex items-center gap-7 lg:gap-9" aria-label="Main navigation">
+            {NAV_LINKS.map((link) => {
+              const active = isActive(link.href);
+              return (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative py-1 text-[13px] lg:text-[13.5px] font-semibold uppercase tracking-[0.06em] transition-colors whitespace-nowrap rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+                    active ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
+                  }`}
+                >
+                  {link.label}
+                </Link>
+              );
+            })}
           </nav>
 
           {/* Right: Desktop actions + Mobile Profile & Cart icons */}
-          <div className="flex items-center gap-1.5 sm:gap-5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-4 shrink-0">
             <Link
               href="/my-account"
               aria-current={isActive("/my-account") ? "page" : undefined}
-              className={`hidden lg:inline text-[16px] font-medium uppercase transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
-                isActive("/my-account") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
+              className={`hidden lg:inline-flex items-center text-[12.5px] font-semibold uppercase tracking-[0.05em] whitespace-nowrap transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+                isActive("/my-account") ? "text-[#e91e63]" : "text-[#495057] hover:text-[#e91e63]"
               }`}
             >
               {accountLabel}
@@ -237,7 +240,7 @@ export default function SiteHeader(): ReactNode {
               aria-expanded={searchOpen}
               aria-controls="header-search"
               onClick={() => setSearchOpen((prev: boolean) => !prev)}
-              className="hidden md:inline-flex text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded"
+              className="hidden md:inline-flex w-9 h-9 items-center justify-center text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded-lg"
             >
               <SearchIcon />
             </button>
@@ -245,11 +248,14 @@ export default function SiteHeader(): ReactNode {
             <Link
               href="/wishlist"
               aria-label={`Wishlist with ${wishlistCount} items`}
-              className="hidden md:relative md:inline-flex text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded"
+              className="hidden md:inline-flex w-9 h-9 items-center justify-center text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded-lg"
             >
               <span className="relative inline-flex">
                 <HeartIcon />
-                <span aria-hidden="true" className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center">
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold tabular-nums flex items-center justify-center"
+                >
                   {wishlistCount}
                 </span>
               </span>
@@ -258,15 +264,20 @@ export default function SiteHeader(): ReactNode {
             <Link
               href="/cart"
               aria-label={`Cart with ${cartCount} items`}
-              className="hidden md:relative md:flex items-center gap-2 text-[#212529] hover:text-[#e91e63] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] rounded"
+              className="hidden md:inline-flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-[#212529] hover:text-[#e91e63] hover:bg-[#f8f9fa] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
             >
-              <span className="relative">
+              <span className="relative inline-flex">
                 <BasketIcon />
-                <span aria-hidden="true" className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center">
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold tabular-nums flex items-center justify-center"
+                >
                   {cartCount}
                 </span>
               </span>
-              <span className="hidden sm:inline text-[16px] font-medium">{formatKD(cartTotal)}</span>
+              <span className="text-[13px] font-semibold tracking-[0.02em] tabular-nums whitespace-nowrap">
+                {formatKD(cartTotal)}
+              </span>
             </Link>
 
             {/* Mobile top-right Profile icon */}
@@ -274,7 +285,7 @@ export default function SiteHeader(): ReactNode {
               href="/my-account"
               aria-label={accountLabel}
               aria-current={isActive("/my-account") ? "page" : undefined}
-              className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+              className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
                 isActive("/my-account") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
               }`}
             >
@@ -286,7 +297,7 @@ export default function SiteHeader(): ReactNode {
               href="/cart"
               aria-label={`Cart with ${cartCount} items`}
               aria-current={isActive("/cart") ? "page" : undefined}
-              className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+              className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
                 isActive("/cart") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
               }`}
             >
@@ -294,7 +305,7 @@ export default function SiteHeader(): ReactNode {
                 <BasketIcon />
                 <span
                   aria-hidden="true"
-                  className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center"
+                  className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold tabular-nums flex items-center justify-center"
                 >
                   {cartCount}
                 </span>
@@ -304,14 +315,14 @@ export default function SiteHeader(): ReactNode {
         </div>
 
         {/* Mobile always-accessible search bar */}
-        <div className="md:hidden border-t border-[#f1f5f9] bg-[#f8f9fa] px-4 py-2.5">
+        <div className="md:hidden border-t border-[#f1f5f9] bg-[#f8f9fa] px-4 py-2">
           <ProductSearch onNavigate={() => setMenuOpen(false)} />
         </div>
 
         {/* Desktop Search bar (toggles from header search icon) */}
         {searchOpen && (
-          <div id="header-search" className="hidden md:block w-full border-t border-[#f1f5f9] bg-white px-4 lg:px-5 py-4">
-            <div className="mx-auto max-w-[1260px]">
+          <div id="header-search" className="hidden md:block w-full border-t border-[#e9ecef] bg-white px-4 sm:px-6 lg:px-8 py-3.5">
+            <div className="mx-auto max-w-[1280px]">
               <ProductSearch autoFocus onNavigate={() => setSearchOpen(false)} />
             </div>
           </div>
@@ -319,14 +330,14 @@ export default function SiteHeader(): ReactNode {
 
         {/* Mobile Burger Drawer Menu */}
         {menuOpen && (
-          <div id={MOBILE_MENU_ID} className="md:hidden border-t border-[#f1f5f9] bg-white shadow-lg">
+          <div id={MOBILE_MENU_ID} className="md:hidden border-t border-[#e9ecef] bg-white shadow-lg">
             <div className="px-4 py-2 flex flex-col">
               {NAV_LINKS.map((link) => (
                 <Link
                   key={link.href}
                   href={link.href}
                   aria-current={isActive(link.href) ? "page" : undefined}
-                  className={`py-3.5 text-[14px] font-semibold uppercase border-b border-[#f1f5f9] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+                  className={`py-3 text-[13px] font-semibold uppercase tracking-[0.05em] border-b border-[#f1f5f9] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
                     isActive(link.href) ? "text-[#e91e63]" : "text-[#212529]"
                   }`}
                 >
@@ -336,7 +347,7 @@ export default function SiteHeader(): ReactNode {
               <Link
                 href="/my-account"
                 aria-current={isActive("/my-account") ? "page" : undefined}
-                className={`py-3.5 text-[14px] font-semibold uppercase rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+                className={`py-3 text-[13px] font-semibold uppercase tracking-[0.05em] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
                   isActive("/my-account") ? "text-[#e91e63]" : "text-[#212529]"
                 }`}
               >
@@ -358,7 +369,7 @@ export default function SiteHeader(): ReactNode {
               <button
                 type="button"
                 onClick={handleOpenShopFilters}
-                className="flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold text-[#212529] active:text-[#e91e63]"
+                className="flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold tracking-[0.02em] text-[#212529] active:text-[#e91e63]"
               >
                 <FilterGlyph />
                 <span>Filters</span>
@@ -367,7 +378,7 @@ export default function SiteHeader(): ReactNode {
 
             <Link
               href="/wishlist"
-              className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold transition-colors ${
+              className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold tracking-[0.02em] transition-colors ${
                 isActive("/wishlist") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
               }`}
             >
@@ -375,7 +386,7 @@ export default function SiteHeader(): ReactNode {
                 <HeartIcon />
                 <span
                   aria-hidden="true"
-                  className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center"
+                  className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold tabular-nums flex items-center justify-center"
                 >
                   {wishlistCount}
                 </span>
@@ -385,7 +396,7 @@ export default function SiteHeader(): ReactNode {
 
             <Link
               href="/cart"
-              className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold transition-colors ${
+              className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold tracking-[0.02em] transition-colors ${
                 isActive("/cart") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
               }`}
             >
@@ -393,12 +404,12 @@ export default function SiteHeader(): ReactNode {
                 <BasketIcon />
                 <span
                   aria-hidden="true"
-                  className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center"
+                  className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold tabular-nums flex items-center justify-center"
                 >
                   {cartCount}
                 </span>
               </span>
-              <span>Cart ({formatKD(cartTotal)})</span>
+              <span className="tabular-nums">Cart ({formatKD(cartTotal)})</span>
             </Link>
           </div>
         </nav>

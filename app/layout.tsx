@@ -1,10 +1,25 @@
 // app/layout.tsx
 import { Suspense, type ReactNode } from "react";
 import type { Metadata } from "next";
+import { Inter, Plus_Jakarta_Sans } from "next/font/google";
 import SiteHeader from "@/components/site-header";
 import SiteFooter from "@/components/site-footer";
 import MetaPixel from "@/components/meta-pixel";
 import "./globals.css";
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["500", "600", "700", "800"],
+  variable: "--font-heading",
+  display: "swap",
+});
+
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-sans",
+  display: "swap",
+});
 
 const SITE_URL: string = "https://shophope.online";
 const SITE_NAME: string = "Shop & Hope";
@@ -119,10 +134,10 @@ const ORGANIZATION_SCHEMA = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${plusJakartaSans.variable} ${inter.variable}`}>
       <body
         suppressHydrationWarning
-        className="min-h-screen bg-white text-[#212529] antialiased flex flex-col"
+        className="min-h-screen bg-white text-[#212529] font-sans antialiased flex flex-col"
       >
         <script
           type="application/ld+json"
@@ -133,7 +148,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <MetaPixel />
         </Suspense>
 
-        <Suspense fallback={<div className="h-[90px] bg-white" aria-hidden="true" />}>
+        <Suspense fallback={<div className="h-[78px] bg-white" aria-hidden="true" />}>
           <SiteHeader />
         </Suspense>
 
