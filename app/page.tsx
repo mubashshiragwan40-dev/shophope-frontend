@@ -138,21 +138,21 @@ const PRODUCTS_QUERY: string = `
 const HERO_SLIDES: HeroSlide[] = [
   {
     id: 1,
-    desktopSrc: "/banner-shop-hope-3.png",
-    mobileSrc: "/mobile-banner-2.png",
-    alt: "Beauty, Bold & Beyond — Shop & Hope Kuwait",
+    desktopSrc: "/banner-shop-hope-1.jpg",
+    mobileSrc: "/banner-shop-hope-1.jpg",
+    alt: "Essential Comfort, Everyday Elegance — Shop & Hope Kuwait",
   },
   {
     id: 2,
-    desktopSrc: "/banner-shop-hope-1.jpg",
-    mobileSrc: "/mobile-banner-2.png",
-    alt: "Essential Comfort, Everyday Elegance",
+    desktopSrc: "/banner-shop-hope-2.png",
+    mobileSrc: "/banner-shop-hope-2.png",
+    alt: "Featured Collection — Shop & Hope Kuwait",
   },
   {
     id: 3,
     desktopSrc: "/banner-shop-hope-3.png",
-    mobileSrc: "/banner-shop-hope-1.jpg",
-    alt: "New Arrivals Collection in Kuwait",
+    mobileSrc: "/banner-shop-hope-3.png",
+    alt: "Beauty, Bold & Beyond — Shop & Hope Kuwait",
   },
 ];
 
@@ -350,7 +350,7 @@ function HeroCarousel(): ReactNode {
         style={{ transform: `translateX(-${activeIndex * 100}%)` }}
       >
         {slides.map((slide) => (
-          <div key={slide.id} className="relative min-w-full flex items-center justify-center bg-[#f8f9fa]">
+          <div key={slide.id} className="relative w-full shrink-0 flex items-center justify-center bg-[#f8f9fa]">
             <picture className="w-full block">
               <source media="(max-width: 639px)" srcSet={slide.mobileSrc} />
               {/* eslint-disable-next-line @next/next/no-img-element */}
