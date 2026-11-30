@@ -13,7 +13,15 @@ import {
 } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { addToCart, formatKD, type CartItem } from "@/lib/cart";
+import {
+  addToCart,
+  CART_EVENT,
+  formatKD,
+  getCartCount,
+  getCartSubtotal,
+  readCart,
+  type CartItem,
+} from "@/lib/cart";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import {
   fetchGraphQLCached,
@@ -319,6 +327,26 @@ function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
   );
 }
 
+function BagIcon(): ReactNode {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+      <path d="M3 6h18" />
+      <path d="M16 10a4 4 0 0 1-8 0" />
+    </svg>
+  );
+}
+
 /* ============================================================
    PRODUCT GALLERY
    ============================================================ */
@@ -550,7 +578,19 @@ export default function ProductClient(): ReactNode {
   const [descExpanded, setDescExpanded] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
   const [quickSelectAction, setQuickSelectAction] = useState<QuickSelectAction | null>(null);
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const trackedViewIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const syncCart = (): void => setCartItems(readCart());
+    syncCart();
+    window.addEventListener(CART_EVENT, syncCart);
+    window.addEventListener("storage", syncCart);
+    return () => {
+      window.removeEventListener(CART_EVENT, syncCart);
+      window.removeEventListener("storage", syncCart);
+    };
+  }, []);
 
   useEffect(() => {
     if (!product) return;
@@ -678,6 +718,9 @@ export default function ProductClient(): ReactNode {
     const timer = window.setTimeout(() => setToast(null), 2200);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  const cartItemCount: number = useMemo(() => getCartCount(cartItems), [cartItems]);
+  const cartSubtotal: number = useMemo(() => getCartSubtotal(cartItems), [cartItems]);
 
   const variations: GraphQLVariation[] = useMemo(
     () => (product?.variations?.nodes ?? []).filter(isVariationAvailable),
@@ -931,8 +974,8 @@ export default function ProductClient(): ReactNode {
       setQuickSelectAction("buy_now");
       return;
     }
-    if (numericPrice === null) return;
-    commitBuyNow(activeCartId, activeCartName, activeImage, numericPrice);
+    const priceToUse = numericPrice ?? parseAmount(product.price) ?? 0;
+    commitBuyNow(activeCartId, activeCartName, activeImage, priceToUse);
   };
 
   const handleQuickSelectConfirm = ({
@@ -1216,6 +1259,27 @@ export default function ProductClient(): ReactNode {
                       Buy now
                     </button>
                   )}
+
+                  {cartItemCount > 0 && (
+                    <div className="pt-1 flex items-center justify-between gap-3 rounded-lg bg-[#fff5f8] border border-[#f8bbd0] px-3.5 py-2.5">
+                      <div className="min-w-0 text-xs text-[#495057]">
+                        <span className="font-semibold text-[#212529] whitespace-nowrap">
+                          {cartItemCount} {cartItemCount === 1 ? "item" : "items"} in cart
+                        </span>
+                        <span className="mx-1.5 text-[#adb5bd]">·</span>
+                        <span className="font-bold text-[#e91e63] whitespace-nowrap">
+                          {formatKD(cartSubtotal)}
+                        </span>
+                      </div>
+                      <Link
+                        href="/cart"
+                        className="h-9 px-3.5 inline-flex items-center justify-center gap-1.5 rounded-md bg-white border border-[#e91e63] text-[#e91e63] hover:bg-[#e91e63] hover:text-white text-xs font-semibold uppercase tracking-wide transition-colors shrink-0 whitespace-nowrap"
+                      >
+                        <BagIcon />
+                        <span>View cart</span>
+                      </Link>
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-6 pt-4 border-t border-[#e9ecef] space-y-3 text-xs sm:text-sm">
@@ -1268,15 +1332,12 @@ export default function ProductClient(): ReactNode {
         onConfirm={handleQuickSelectConfirm}
       />
 
-      {/* Strictly docked mobile bottom sticky action bar */}
+      {/* Mobile bottom sticky action bar */}
       {!loading && !error && product && (numericPrice !== null || variations.length > 0) && (
-        <div
-          style={{ position: "fixed", bottom: 0, left: 0, width: "100%", margin: 0, zIndex: 9999 }}
-          className="lg:hidden bg-[#ffffff] border-t border-[#dee2e6] shadow-[0_-4px_16px_rgba(33,37,41,0.1)] px-4 py-2.5 flex items-center justify-between gap-2.5"
-        >
+        <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white border-t border-[#dee2e6] shadow-[0_-4px_16px_rgba(33,37,41,0.1)] px-4 py-2.5 flex items-center justify-between gap-2.5">
           <div className="min-w-0">
             <p className="text-[11px] text-[#6c757d] truncate">{product.name}</p>
-            <p className="text-sm font-bold text-[#212529]">
+            <p className="text-sm font-bold text-[#212529] whitespace-nowrap">
               {numericPrice !== null ? formatKD(numericPrice) : "Select options"}
             </p>
           </div>
@@ -1284,14 +1345,14 @@ export default function ProductClient(): ReactNode {
             <button
               type="button"
               onClick={handleAddToCart}
-              className="h-10 px-3.5 border border-[#212529] bg-[#ffffff] text-[#212529] text-[11px] font-semibold uppercase rounded-lg whitespace-nowrap"
+              className="h-10 px-3.5 border border-[#212529] bg-white text-[#212529] hover:bg-[#f8f9fa] text-[11px] font-semibold uppercase rounded-lg whitespace-nowrap cursor-pointer"
             >
               Add cart
             </button>
             <button
               type="button"
               onClick={handleBuyNow}
-              className="h-10 px-4 bg-[#e91e63] text-[#ffffff] text-[11px] font-semibold uppercase rounded-lg whitespace-nowrap"
+              className="h-10 px-4 bg-[#e91e63] hover:bg-[#c2185b] text-white text-[11px] font-semibold uppercase rounded-lg whitespace-nowrap cursor-pointer"
             >
               Buy now
             </button>
@@ -1301,7 +1362,7 @@ export default function ProductClient(): ReactNode {
 
       <div
         aria-live="polite"
-        className={`fixed bottom-24 lg:bottom-6 right-4 sm:right-6 z-[10000] max-w-[280px] bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
+        className={`fixed bottom-24 lg:bottom-6 right-4 sm:right-6 z-[100] max-w-[280px] bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
           toast ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0 pointer-events-none"
         }`}
       >
