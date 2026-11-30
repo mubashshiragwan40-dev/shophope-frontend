@@ -45,7 +45,7 @@ function CloseIcon(): ReactNode {
 
 function UserIcon(): ReactNode {
   return (
-    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M20 21a8 8 0 0 0-16 0" />
       <circle cx="12" cy="7" r="4" />
     </svg>
@@ -171,7 +171,7 @@ export default function SiteHeader(): ReactNode {
       <header className="sticky top-0 z-50 w-full bg-white border-b border-[#f1f5f9]">
         <div className="w-full h-[76px] md:h-[90px] px-4 lg:px-5 flex items-center justify-between gap-3">
           {/* Left: Burger on mobile, Logo on desktop */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               aria-label={menuOpen ? "Close menu" : "Open menu"}
@@ -196,11 +196,11 @@ export default function SiteHeader(): ReactNode {
           {/* Center on mobile: Logo | Desktop: Nav links */}
           <Link
             href="/"
-            className="md:hidden flex items-center justify-center shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
+            className="md:hidden flex items-center justify-center min-w-0 shrink rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
             aria-label="Shop & Hope home"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={LOGO_SRC} alt="Shop & Hope" className="h-[52px] w-auto max-w-[150px] object-contain" />
+            <img src={LOGO_SRC} alt="Shop & Hope" className="h-[46px] sm:h-[52px] w-auto max-w-[132px] sm:max-w-[150px] object-contain" />
           </Link>
 
           <nav className="hidden md:flex items-center gap-8 h-full" aria-label="Main navigation">
@@ -218,8 +218,8 @@ export default function SiteHeader(): ReactNode {
             ))}
           </nav>
 
-          {/* Right: Desktop actions + Mobile Profile icon */}
-          <div className="flex items-center gap-2 sm:gap-5">
+          {/* Right: Desktop actions + Mobile Profile & Cart icons */}
+          <div className="flex items-center gap-1.5 sm:gap-5 shrink-0">
             <Link
               href="/my-account"
               aria-current={isActive("/my-account") ? "page" : undefined}
@@ -274,11 +274,31 @@ export default function SiteHeader(): ReactNode {
               href="/my-account"
               aria-label={accountLabel}
               aria-current={isActive("/my-account") ? "page" : undefined}
-              className={`md:hidden w-10 h-10 inline-flex items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+              className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
                 isActive("/my-account") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
               }`}
             >
               <UserIcon />
+            </Link>
+
+            {/* Mobile top-right Cart icon with item badge */}
+            <Link
+              href="/cart"
+              aria-label={`Cart with ${cartCount} items`}
+              aria-current={isActive("/cart") ? "page" : undefined}
+              className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+                isActive("/cart") ? "text-[#e91e63]" : "text-[#212529] hover:text-[#e91e63]"
+              }`}
+            >
+              <span className="relative inline-flex">
+                <BasketIcon />
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-2 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center"
+                >
+                  {cartCount}
+                </span>
+              </span>
             </Link>
           </div>
         </div>
