@@ -207,6 +207,35 @@ function hasProductVariations(product: GraphQLProduct): boolean {
   return (product.variations?.nodes?.length ?? 0) > 0;
 }
 
+function formatCartVariationName(
+  productName: string,
+  variationName: string | undefined,
+  attributes?: Array<{ name: string; value: string }>
+): string {
+  const cleanProduct = productName.trim();
+  const attrLabel = (attributes ?? [])
+    .map((a) => a.value.trim())
+    .filter(Boolean)
+    .map((v) => v.replace(/[-_]+/g, " "))
+    .join(", ");
+
+  if (attrLabel) {
+    return `${cleanProduct} — ${attrLabel}`;
+  }
+
+  const rawVar = (variationName ?? "").trim();
+  if (!rawVar) return cleanProduct;
+
+  const escaped = cleanProduct.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = rawVar.replace(new RegExp(`^${escaped}\\s*[-–—|:]\\s*`, "i"), "").trim();
+
+  if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) {
+    return cleanProduct;
+  }
+
+  return `${cleanProduct} — ${stripped}`;
+}
+
 function formatAttributeLabel(raw: string): string {
   const cleaned = raw.replace(/[-_]+/g, " ").trim();
   if (cleaned.length <= 3 && cleaned === cleaned.toLowerCase()) {
@@ -1323,7 +1352,11 @@ function ShopContent(): ReactNode {
     action: QuickSelectAction;
   }): void => {
     const variationIdStr = String(variation.databaseId);
-    const fullName = variation.name ? `${product.name} — ${variation.name}` : product.name;
+    const fullName = formatCartVariationName(
+      product.name,
+      variation.name,
+      variation.attributes?.nodes
+    );
     const imgUrl = variation.image?.sourceUrl || product.image?.sourceUrl || null;
 
     setQuickSelectProduct(null);

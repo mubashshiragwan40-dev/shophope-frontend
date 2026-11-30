@@ -207,6 +207,35 @@ function stripHtml(html: string | null | undefined): string {
   return htmlToText(html).trim();
 }
 
+function formatCartVariationName(
+  productName: string,
+  variationName: string | undefined,
+  attributes?: Array<{ name: string; value: string }>
+): string {
+  const cleanProduct = productName.trim();
+  const attrLabel = (attributes ?? [])
+    .map((a) => a.value.trim())
+    .filter(Boolean)
+    .map((v) => v.replace(/[-_]+/g, " "))
+    .join(", ");
+
+  if (attrLabel) {
+    return `${cleanProduct} — ${attrLabel}`;
+  }
+
+  const rawVar = (variationName ?? "").trim();
+  if (!rawVar) return cleanProduct;
+
+  const escaped = cleanProduct.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = rawVar.replace(new RegExp(`^${escaped}\\s*[-–—|:]\\s*`, "i"), "").trim();
+
+  if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) {
+    return cleanProduct;
+  }
+
+  return `${cleanProduct} — ${stripped}`;
+}
+
 function normalizeAttrKey(name: string): string {
   return name.trim().toLowerCase().replace(/^pa_/, "").replace(/[-_]+/g, " ");
 }
@@ -786,7 +815,11 @@ export default function ProductClient(): ReactNode {
     ? String(matchedVariation.databaseId)
     : String(product?.databaseId ?? "");
   const activeCartName: string = matchedVariation
-    ? `${product?.name ?? ""} — ${matchedVariation.name}`
+    ? formatCartVariationName(
+        product?.name ?? "",
+        matchedVariation.name,
+        matchedVariation.attributes?.nodes
+      )
     : (product?.name ?? "");
 
   const numericPrice: number | null = parseAmount(activePrice);
@@ -924,7 +957,11 @@ export default function ProductClient(): ReactNode {
     setQuickSelectAction(null);
 
     const varIdStr = String(variation.databaseId);
-    const fullName = variation.name ? `${product.name} — ${variation.name}` : product.name;
+    const fullName = formatCartVariationName(
+      product.name,
+      variation.name,
+      variation.attributes?.nodes
+    );
     const imgUrl = variation.image?.sourceUrl || product.image?.sourceUrl || null;
 
     if (action === "buy_now") {
