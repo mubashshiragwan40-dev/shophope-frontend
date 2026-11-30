@@ -5,6 +5,12 @@ import type { ReactNode } from "react";
 const LOGO_SRC: string = "/logo.png";
 const LEGAL_BUSINESS_NAME: string = "شركة مكافاه لبيع بالتجزئة للهدايا والكماليات";
 
+const SOCIAL_LINKS: Array<{ label: string; href: string }> = [
+  { label: "Facebook", href: "https://www.facebook.com/shopandhopekuwait" },
+  { label: "Instagram", href: "https://www.instagram.com/shopandhope_kuwait" },
+  { label: "TikTok", href: "https://www.tiktok.com/@shopandhopekuwait" },
+];
+
 export default function SiteFooter(): ReactNode {
   return (
     <footer className="bg-[#212529] text-white">
@@ -48,21 +54,18 @@ export default function SiteFooter(): ReactNode {
         <div>
           <h3 className="text-xs font-bold uppercase tracking-[0.18em] mb-3">Social Media</h3>
           <ul className="space-y-1.5 text-xs sm:text-sm text-white/75">
-            <li>
-              <a href="#" className="hover:text-[#e91e63] transition-colors">
-                Facebook
-              </a>
-            </li>
-            <li>
-              <a href="#" className="hover:text-[#e91e63] transition-colors">
-                Instagram
-              </a>
-            </li>
-            <li>
-              <a href="#" className="hover:text-[#e91e63] transition-colors">
-                TikTok
-              </a>
-            </li>
+            {SOCIAL_LINKS.map((item) => (
+              <li key={item.label}>
+                <a
+                  href={item.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#e91e63] transition-colors"
+                >
+                  {item.label}
+                </a>
+              </li>
+            ))}
           </ul>
         </div>
 
