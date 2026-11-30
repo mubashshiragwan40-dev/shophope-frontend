@@ -154,7 +154,7 @@ const HERO_SLIDES: HeroSlide[] = [
   {
     id: 3,
     desktopSrc: "/banner-shop-hope-3.png",
-    mobileSrc: "/banner-shop-hope-1.jpg",
+    mobileSrc: "/mobile-banner-2.png",
     alt: "New Arrivals Collection in Kuwait",
     href: "/category/bags-handbags",
   },
@@ -305,7 +305,7 @@ function ChevronIcon({ direction }: { direction: "left" | "right" | "up" }): Rea
 }
 
 /* ============================================================
-   HERO CAROUSEL (Corporate responsive banner)
+   HERO CAROUSEL (Zero-crop responsive banner)
    ============================================================ */
 function HeroCarousel(): ReactNode {
   const [index, setIndex] = useState<number>(0);
@@ -336,7 +336,7 @@ function HeroCarousel(): ReactNode {
   if (slides.length === 0) {
     return (
       <section
-        className="w-full h-[240px] sm:h-[420px] lg:h-[480px] bg-[#f8f9fa] border-b border-[#e9ecef]"
+        className="w-full aspect-[16/9] sm:aspect-[1920/650] bg-[#f8f9fa] border-b border-[#e9ecef]"
         aria-hidden="true"
       />
     );
@@ -344,80 +344,78 @@ function HeroCarousel(): ReactNode {
 
   return (
     <section
-      className="relative w-full overflow-hidden bg-[#f8f9fa] border-b border-[#e9ecef]"
+      className="relative w-full overflow-hidden bg-white border-b border-[#e9ecef]"
       aria-roledescription="carousel"
       aria-label="Promotions"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
     >
-      <div className="relative w-full h-[240px] sm:h-[420px] lg:h-[480px] xl:h-[520px]">
-        <div
-          className="flex h-full transition-transform duration-700 ease-in-out"
-          style={{ transform: `translateX(-${activeIndex * 100}%)` }}
-        >
-          {slides.map((slide) => (
-            <div key={slide.id} className="relative min-w-full h-full">
-              <picture className="w-full h-full block">
-                <source media="(max-width: 639px)" srcSet={slide.mobileSrc} />
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={slide.desktopSrc}
-                  alt={slide.alt}
-                  onError={() => markFailed(slide.id)}
-                  className="w-full h-full object-cover object-center block select-none"
-                  draggable={false}
-                />
-              </picture>
-            </div>
-          ))}
-        </div>
-
-        {activeSlide && (
-          <Link
-            href={activeSlide.href}
-            aria-label={activeSlide.alt}
-            className="absolute inset-0 z-10 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e91e63]"
-          >
-            <span className="sr-only">{activeSlide.alt}</span>
-          </Link>
-        )}
-
-        {slides.length > 1 && (
-          <>
-            <button
-              type="button"
-              aria-label="Previous slide"
-              onClick={() => goTo(activeIndex - 1)}
-              className="hidden sm:flex absolute z-20 left-4 lg:left-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#e91e63] hover:text-white hover:border-[#e91e63] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
-            >
-              <ChevronIcon direction="left" />
-            </button>
-            <button
-              type="button"
-              aria-label="Next slide"
-              onClick={() => goTo(activeIndex + 1)}
-              className="hidden sm:flex absolute z-20 right-4 lg:right-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#e91e63] hover:text-white hover:border-[#e91e63] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
-            >
-              <ChevronIcon direction="right" />
-            </button>
-
-            <div className="absolute z-20 bottom-3.5 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-[#212529]/55 backdrop-blur-xs px-3 py-1.5 rounded-full">
-              {slides.map((slide, i) => (
-                <button
-                  key={slide.id}
-                  type="button"
-                  aria-label={`Go to slide ${i + 1}`}
-                  aria-current={i === activeIndex}
-                  onClick={() => goTo(i)}
-                  className={`h-2 rounded-full transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
-                    i === activeIndex ? "w-6 bg-[#e91e63]" : "w-2 bg-white/90 hover:bg-white"
-                  }`}
-                />
-              ))}
-            </div>
-          </>
-        )}
+      <div
+        className="flex items-center transition-transform duration-700 ease-in-out"
+        style={{ transform: `translateX(-${activeIndex * 100}%)` }}
+      >
+        {slides.map((slide) => (
+          <div key={slide.id} className="relative min-w-full flex items-center justify-center bg-[#f8f9fa]">
+            <picture className="w-full block">
+              <source media="(max-width: 639px)" srcSet={slide.mobileSrc} />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={slide.desktopSrc}
+                alt={slide.alt}
+                onError={() => markFailed(slide.id)}
+                className="w-full h-auto max-h-[380px] sm:max-h-[540px] object-contain block mx-auto select-none"
+                draggable={false}
+              />
+            </picture>
+          </div>
+        ))}
       </div>
+
+      {activeSlide && (
+        <Link
+          href={activeSlide.href}
+          aria-label={activeSlide.alt}
+          className="absolute inset-0 z-10 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e91e63]"
+        >
+          <span className="sr-only">{activeSlide.alt}</span>
+        </Link>
+      )}
+
+      {slides.length > 1 && (
+        <>
+          <button
+            type="button"
+            aria-label="Previous slide"
+            onClick={() => goTo(activeIndex - 1)}
+            className="hidden sm:flex absolute z-20 left-4 lg:left-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#e91e63] hover:text-white hover:border-[#e91e63] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
+          >
+            <ChevronIcon direction="left" />
+          </button>
+          <button
+            type="button"
+            aria-label="Next slide"
+            onClick={() => goTo(activeIndex + 1)}
+            className="hidden sm:flex absolute z-20 right-4 lg:right-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#e91e63] hover:text-white hover:border-[#e91e63] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63]"
+          >
+            <ChevronIcon direction="right" />
+          </button>
+
+          <div className="absolute z-20 bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-[#212529]/55 backdrop-blur-xs px-3 py-1.5 rounded-full">
+            {slides.map((slide, i) => (
+              <button
+                key={slide.id}
+                type="button"
+                aria-label={`Go to slide ${i + 1}`}
+                aria-current={i === activeIndex}
+                onClick={() => goTo(i)}
+                className={`h-2 rounded-full transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] ${
+                  i === activeIndex ? "w-6 bg-[#e91e63]" : "w-2 bg-white/90 hover:bg-white"
+                }`}
+              />
+            ))}
+          </div>
+        </>
+      )}
     </section>
   );
 }
