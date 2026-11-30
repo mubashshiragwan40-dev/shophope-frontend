@@ -45,7 +45,6 @@ interface HeroSlide {
   desktopSrc: string;
   mobileSrc: string;
   alt: string;
-  href: string;
 }
 
 interface HotCard {
@@ -142,21 +141,18 @@ const HERO_SLIDES: HeroSlide[] = [
     desktopSrc: "/banner-shop-hope-3.png",
     mobileSrc: "/mobile-banner-2.png",
     alt: "Beauty, Bold & Beyond — Shop & Hope Kuwait",
-    href: "/shop",
   },
   {
     id: 2,
     desktopSrc: "/banner-shop-hope-1.jpg",
     mobileSrc: "/mobile-banner-2.png",
     alt: "Essential Comfort, Everyday Elegance",
-    href: "/category/womens-wear",
   },
   {
     id: 3,
     desktopSrc: "/banner-shop-hope-3.png",
-    mobileSrc: "/mobile-banner-2.png",
+    mobileSrc: "/banner-shop-hope-1.jpg",
     alt: "New Arrivals Collection in Kuwait",
-    href: "/category/bags-handbags",
   },
 ];
 
@@ -314,7 +310,6 @@ function HeroCarousel(): ReactNode {
 
   const slides: HeroSlide[] = HERO_SLIDES.filter((s) => !failedIds.includes(s.id));
   const activeIndex: number = slides.length > 0 ? index % slides.length : 0;
-  const activeSlide: HeroSlide | undefined = slides[activeIndex];
 
   useEffect(() => {
     if (slides.length < 2 || paused) return;
@@ -371,15 +366,13 @@ function HeroCarousel(): ReactNode {
         ))}
       </div>
 
-      {activeSlide && (
-        <Link
-          href={activeSlide.href}
-          aria-label={activeSlide.alt}
-          className="absolute inset-0 z-10 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e91e63]"
-        >
-          <span className="sr-only">{activeSlide.alt}</span>
-        </Link>
-      )}
+      <Link
+        href="/shop"
+        aria-label="Shop collection"
+        className="absolute inset-0 z-10 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#e91e63]"
+      >
+        <span className="sr-only">Shop collection</span>
+      </Link>
 
       {slides.length > 1 && (
         <>
@@ -400,7 +393,7 @@ function HeroCarousel(): ReactNode {
             <ChevronIcon direction="right" />
           </button>
 
-          <div className="absolute z-20 bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-[#212529]/55 backdrop-blur-xs px-3 py-1.5 rounded-full">
+          <div className="absolute z-20 bottom-3.5 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-[#212529]/55 backdrop-blur-xs px-3 py-1.5 rounded-full">
             {slides.map((slide, i) => (
               <button
                 key={slide.id}
