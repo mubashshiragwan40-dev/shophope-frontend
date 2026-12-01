@@ -48,16 +48,20 @@ export function useAuth(): AuthState {
   }, []);
 
   useEffect(() => {
-    // Reads localStorage after mount, so a synchronous state update here is intentional.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadSession();
+    let active = true;
+    const run = async (): Promise<void> => {
+      if (!active) return;
+      await loadSession();
+    };
+    void run();
+
     const onChange = (): void => {
-      void loadSession();
+      void run();
     };
     window.addEventListener(AUTH_EVENT, onChange);
     window.addEventListener("storage", onChange);
     return () => {
-      latest.current++; // ignore responses that arrive after unmount
+      active = false;
       window.removeEventListener(AUTH_EVENT, onChange);
       window.removeEventListener("storage", onChange);
     };

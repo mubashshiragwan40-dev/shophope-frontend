@@ -1,7 +1,7 @@
 // components/protected-product-image.tsx
 "use client";
 
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 
 interface ProtectedProductImageProps {
   src: string | null | undefined;
@@ -23,10 +23,6 @@ export default function ProtectedProductImage({
   watermarkText = "SHOP & HOPE",
 }: ProtectedProductImageProps): ReactNode {
   const [imgFailed, setImgFailed] = useState<boolean>(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [src]);
 
   const showImage: boolean = Boolean(src) && !imgFailed;
 

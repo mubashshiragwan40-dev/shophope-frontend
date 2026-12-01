@@ -371,7 +371,7 @@ function productMatchesAttributeGroup(
    ============================================================ */
 function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
   return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8Z" />
     </svg>
   );
@@ -409,15 +409,15 @@ function UpArrowIcon(): ReactNode {
 function PageBanner({ title }: { title: string }): ReactNode {
   return (
     <section className="bg-[#f8f9fa] border-b border-[#e9ecef]">
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        <nav aria-label="Breadcrumb" className="text-xs sm:text-sm text-[#6c757d] mb-1.5">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
+        <nav aria-label="Breadcrumb" className="text-xs text-[#6c757d] mb-1.5">
           <Link href="/" className="hover:text-[#e91e63] transition-colors">
             Home
           </Link>
           <span className="mx-2">/</span>
           <span className="text-[#212529] font-medium">{title}</span>
         </nav>
-        <h1 className="text-2xl sm:text-3xl lg:text-[36px] font-bold tracking-tight text-[#212529]">
+        <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#212529]">
           {title}
         </h1>
       </div>
@@ -428,7 +428,7 @@ function PageBanner({ title }: { title: string }): ReactNode {
 function SidebarSection({ title, children }: { title: string; children: ReactNode }): ReactNode {
   return (
     <div className="py-4 border-b border-[#e9ecef] last:border-b-0">
-      <h3 className="text-[12px] font-bold uppercase tracking-wider text-[#212529] mb-3">
+      <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#212529] mb-3">
         {title}
       </h3>
       {children}
@@ -480,7 +480,7 @@ function CategoryList({
           className={`${itemClass(selectedId === null)} w-full flex items-center justify-between gap-2`}
         >
           <span>All products</span>
-          <span className="text-[12px] text-[#6c757d]">{totalProducts}</span>
+          <span className="text-xs text-[#6c757d]">{totalProducts}</span>
         </button>
       </li>
 
@@ -498,7 +498,7 @@ function CategoryList({
                 className={`${itemClass(parentActive)} flex items-center justify-between gap-2`}
               >
                 <span className="truncate">{parent.name}</span>
-                <span className="text-[12px] text-[#6c757d] shrink-0">{parent.count}</span>
+                <span className="text-xs text-[#6c757d] shrink-0">{parent.count}</span>
               </button>
 
               {hasChildren && (
@@ -526,7 +526,7 @@ function CategoryList({
                       className={`${itemClass(selectedId === child.id)} w-full flex items-center justify-between gap-2`}
                     >
                       <span className="truncate">{child.name}</span>
-                      <span className="text-[12px] text-[#6c757d] shrink-0">{child.count}</span>
+                      <span className="text-xs text-[#6c757d] shrink-0">{child.count}</span>
                     </button>
                   </li>
                 ))}
@@ -541,7 +541,7 @@ function CategoryList({
           <button
             type="button"
             onClick={() => setShowAll((prev) => !prev)}
-            className="text-[12.5px] font-semibold text-[#e91e63] hover:text-[#c2185b] transition-colors"
+            className="text-xs font-semibold text-[#e91e63] hover:text-[#c2185b] transition-colors"
           >
             {showAll ? "See less" : `See more (${hiddenCount})`}
           </button>
@@ -576,7 +576,7 @@ function FiltersPanel({
     list.includes(item) ? list.filter((v) => v !== item) : [...list, item];
 
   return (
-    <div className="w-full bg-white rounded-xl border border-[#e9ecef] p-4">
+    <div className="w-full bg-white rounded-xl border border-[#e9ecef] p-4 shadow-[0_1px_4px_rgba(33,37,41,0.03)]">
       <SidebarSection title="Categories">
         <CategoryList
           tree={categoryTree}
@@ -731,7 +731,7 @@ function MobileFilterSheet({
 
   return (
     <div
-      className={`lg:hidden fixed inset-0 z-[70] ${open ? "pointer-events-auto" : "pointer-events-none"}`}
+      className={`lg:hidden fixed inset-0 z-70 ${open ? "pointer-events-auto" : "pointer-events-none"}`}
       aria-hidden={!open}
     >
       <div
@@ -749,8 +749,8 @@ function MobileFilterSheet({
           open ? "translate-y-0" : "translate-y-full"
         }`}
       >
-        <div className="flex items-center justify-between px-5 h-14 bg-white rounded-t-2xl border-b border-[#e9ecef] shrink-0">
-          <h2 className="text-[16px] font-bold text-[#212529]">
+        <div className="flex items-center justify-between px-4 sm:px-5 h-14 bg-white rounded-t-2xl border-b border-[#e9ecef] shrink-0">
+          <h2 className="text-[15px] font-bold text-[#212529]">
             Filters{draftCount > 0 ? ` (${draftCount})` : ""}
           </h2>
           <button
@@ -780,7 +780,7 @@ function MobileFilterSheet({
             type="button"
             onClick={() => setDraft(EMPTY_FILTERS)}
             disabled={draftCount === 0}
-            className="h-11 px-4 border border-[#dee2e6] rounded-lg text-[13px] font-semibold uppercase text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63] disabled:opacity-40 transition-colors"
+            className="h-11 px-4 border border-[#dee2e6] rounded-lg text-xs font-semibold uppercase text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63] disabled:opacity-40 transition-colors"
           >
             Clear
           </button>
@@ -790,7 +790,7 @@ function MobileFilterSheet({
               onApply(draft);
               onClose();
             }}
-            className="flex-1 h-11 bg-[#e91e63] hover:bg-[#c2185b] active:scale-[0.98] text-white text-[13px] font-semibold uppercase rounded-lg transition-all"
+            className="flex-1 h-11 bg-[#e91e63] hover:bg-[#c2185b] active:scale-[0.98] text-white text-xs font-semibold uppercase rounded-lg transition-all"
           >
             Show results
           </button>
@@ -827,14 +827,14 @@ function ShopProductCard({
   const productHref: string = `/product/${product.slug}`;
 
   return (
-    <article className="group relative flex flex-col h-full bg-white rounded-xl border border-[#e9ecef] overflow-hidden shadow-[0_1px_4px_rgba(33,37,41,0.04)] hover:border-[#dee2e6] hover:shadow-[0_10px_24px_rgba(33,37,41,0.08)] transition-all duration-200">
+    <article className="group relative flex flex-col h-full bg-white rounded-xl border border-[#e9ecef] overflow-hidden shadow-[0_1px_4px_rgba(33,37,41,0.04)] hover:border-[#dee2e6] hover:shadow-[0_10px_24px_rgba(33,37,41,0.08)] lg:hover:-translate-y-0.5 transition-all duration-200">
       {discount !== null && (
-        <span className="absolute top-2.5 left-2.5 z-10 bg-[#e91e63] text-white text-[11px] font-bold px-2 py-0.5 rounded-md">
+        <span className="absolute top-2.5 left-2.5 z-10 bg-[#e91e63] text-white text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md">
           {`-${discount}%`}
         </span>
       )}
 
-      <div className="relative p-2.5 sm:p-3 pb-0">
+      <div className="relative p-2 sm:p-3 pb-0">
         <Link
           href={productHref}
           aria-label={product.name}
@@ -852,7 +852,7 @@ function ShopProductCard({
           onClick={() => onToggleWishlist(product)}
           aria-pressed={isWishlisted}
           aria-label={isWishlisted ? "Remove from wishlist" : "Add to wishlist"}
-          className={`absolute top-4 right-4 z-10 w-8 h-8 inline-flex items-center justify-center rounded-full border shadow-sm transition-colors ${
+          className={`absolute top-3.5 right-3.5 sm:top-4 sm:right-4 z-10 w-8 h-8 inline-flex items-center justify-center rounded-full border shadow-sm transition-colors ${
             isWishlisted
               ? "bg-[#e91e63] text-white border-[#e91e63]"
               : "bg-white/95 text-[#212529] border-[#e9ecef] hover:text-[#e91e63]"
@@ -870,7 +870,7 @@ function ShopProductCard({
         <Link
           href={productHref}
           title={product.name}
-          className="line-clamp-2 min-h-[36px] sm:min-h-[40px] text-[13px] sm:text-[14.5px] font-semibold leading-snug text-[#212529] hover:text-[#e91e63] transition-colors"
+          className="line-clamp-2 min-h-9 sm:min-h-10 text-[13px] sm:text-[15px] font-semibold leading-snug text-[#212529] hover:text-[#e91e63] transition-colors"
         >
           {product.name}
         </Link>
@@ -904,7 +904,7 @@ function ShopProductCard({
           {isOutOfStock || priceNum === null ? (
             <Link
               href={productHref}
-              className="h-10 w-full inline-flex items-center justify-center rounded-lg bg-[#212529] hover:bg-[#343a40] text-white text-[11px] sm:text-[12px] font-semibold uppercase tracking-wide transition-colors"
+              className="h-8 sm:h-10 w-full inline-flex items-center justify-center rounded-lg bg-[#212529] hover:bg-[#343a40] text-white text-[10.5px] sm:text-xs font-semibold uppercase tracking-wide transition-colors whitespace-nowrap"
             >
               View product
             </Link>
@@ -913,14 +913,14 @@ function ShopProductCard({
               <button
                 type="button"
                 onClick={() => onAdd(product)}
-                className="h-10 border border-[#212529] bg-white hover:bg-[#f8f9fa] active:scale-[0.98] text-[#212529] text-[11px] sm:text-[12px] font-semibold uppercase rounded-lg transition-all"
+                className="h-8 sm:h-10 px-1.5 border border-[#212529] bg-white hover:bg-[#f8f9fa] active:scale-[0.98] text-[#212529] text-[10.5px] sm:text-xs font-semibold uppercase rounded-lg transition-all whitespace-nowrap"
               >
                 Add cart
               </button>
               <button
                 type="button"
                 onClick={() => onBuyNow(product)}
-                className="h-10 bg-[#e91e63] hover:bg-[#c2185b] active:scale-[0.98] text-white text-[11px] sm:text-[12px] font-semibold uppercase rounded-lg transition-all"
+                className="h-8 sm:h-10 px-1.5 bg-[#e91e63] hover:bg-[#c2185b] active:scale-[0.98] text-white text-[10.5px] sm:text-xs font-semibold uppercase rounded-lg transition-all whitespace-nowrap"
               >
                 Buy now
               </button>
@@ -947,7 +947,7 @@ function Pagination({
   if (pageCount <= 1) return null;
 
   return (
-    <nav aria-label="Pagination" className="mt-10 flex justify-center items-center gap-1.5 sm:gap-2">
+    <nav aria-label="Pagination" className="mt-8 sm:mt-10 flex justify-center items-center gap-1.5 sm:gap-2">
       {Array.from({ length: pageCount }).map((_, i) => {
         const n: number = i + 1;
         const active: boolean = n === page;
@@ -957,7 +957,7 @@ function Pagination({
             type="button"
             onClick={() => onChange(n)}
             aria-current={active ? "page" : undefined}
-            className={`w-10 h-10 text-sm font-semibold rounded-lg border transition-colors ${
+            className={`w-9 h-9 sm:w-10 sm:h-10 text-xs sm:text-sm font-semibold rounded-lg border transition-colors ${
               active
                 ? "bg-[#e91e63] border-[#e91e63] text-white"
                 : "bg-white border-[#dee2e6] text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63]"
@@ -1385,12 +1385,16 @@ function ShopContent(): ReactNode {
     : "Shop";
 
   return (
-    <>
+    <div className="w-full overflow-x-hidden">
       <PageBanner title={bannerTitle} />
 
-      <section className="bg-white py-6 sm:py-8">
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
-          <div className={`grid gap-7 lg:gap-8 ${showSidebar ? "lg:grid-cols-[260px_1fr]" : "grid-cols-1"}`}>
+      <section className="bg-white py-5 sm:py-9">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div
+            className={`grid gap-6 lg:gap-8 ${
+              showSidebar ? "lg:grid-cols-[260px_1fr]" : "grid-cols-1"
+            }`}
+          >
             {showSidebar && (
               <aside className="hidden lg:block" aria-label="Product filters">
                 <div className="lg:sticky lg:top-24">
@@ -1411,7 +1415,7 @@ function ShopContent(): ReactNode {
             <div className="min-w-0">
               {isSearching && (
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 bg-[#f8f9fa] border border-[#e9ecef] px-4 py-3 rounded-xl">
-                  <p className="text-sm text-[#495057]">
+                  <p className="text-xs sm:text-sm text-[#495057]">
                     Search results for{" "}
                     <span className="font-semibold text-[#212529]">&quot;{searchTerm}&quot;</span>
                   </p>
@@ -1424,18 +1428,18 @@ function ShopContent(): ReactNode {
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[#e9ecef]">
-                <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 pb-4 mb-5 border-b border-[#e9ecef]">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
                   <button
                     type="button"
                     onClick={() => setSheetOpen(true)}
                     aria-haspopup="dialog"
-                    className="lg:hidden h-10 px-3.5 inline-flex items-center gap-2 border border-[#dee2e6] bg-white text-xs font-semibold uppercase tracking-wide rounded-lg hover:border-[#e91e63] hover:text-[#e91e63] transition-colors"
+                    className="lg:hidden h-9 sm:h-10 px-3 sm:px-3.5 inline-flex items-center gap-1.5 sm:gap-2 border border-[#dee2e6] bg-white text-[11px] sm:text-xs font-semibold uppercase tracking-wide rounded-lg hover:border-[#e91e63] hover:text-[#e91e63] transition-colors whitespace-nowrap"
                   >
                     <FilterIcon />
                     Filters
                     {activeFilterCount > 0 && (
-                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center">
+                      <span className="min-w-4.5 h-4.5 px-1 rounded-full bg-[#e91e63] text-white text-[10px] font-bold flex items-center justify-center">
                         {activeFilterCount}
                       </span>
                     )}
@@ -1444,12 +1448,12 @@ function ShopContent(): ReactNode {
                   <button
                     type="button"
                     onClick={() => setShowSidebar((prev) => !prev)}
-                    className="hidden lg:inline-flex h-10 px-3.5 items-center border border-[#dee2e6] bg-white text-xs font-semibold uppercase tracking-wide rounded-lg hover:border-[#e91e63] hover:text-[#e91e63] transition-colors"
+                    className="hidden lg:inline-flex h-10 px-3.5 items-center border border-[#dee2e6] bg-white text-xs font-semibold uppercase tracking-wide rounded-lg hover:border-[#e91e63] hover:text-[#e91e63] transition-colors whitespace-nowrap"
                   >
                     {showSidebar ? "Hide filters" : "Show filters"}
                   </button>
 
-                  <p className="text-xs sm:text-sm text-[#6c757d]">
+                  <p className="text-xs sm:text-sm text-[#6c757d] truncate">
                     {loading
                       ? "Loading products..."
                       : `Showing ${rangeStart}–${rangeEnd} of ${filtered.length} products`}
@@ -1460,7 +1464,7 @@ function ShopContent(): ReactNode {
                   aria-label="Sort products"
                   value={sort}
                   onChange={(e) => setSort(e.target.value as SortKey)}
-                  className="h-10 px-3 border border-[#dee2e6] rounded-lg text-xs sm:text-sm bg-white text-[#212529] focus:outline-none focus:border-[#e91e63]"
+                  className="h-9 sm:h-10 px-2.5 sm:px-3 border border-[#dee2e6] rounded-lg text-xs sm:text-sm bg-white text-[#212529] focus:outline-none focus:border-[#e91e63]"
                 >
                   {SORT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -1500,7 +1504,7 @@ function ShopContent(): ReactNode {
                   {Array.from({ length: 6 }).map((_, i) => (
                     <div
                       key={i}
-                      className="h-[340px] sm:h-[410px] rounded-xl bg-[#f8f9fa] border border-[#e9ecef] animate-pulse"
+                      className="h-85 sm:h-102.5 rounded-xl bg-[#f8f9fa] border border-[#e9ecef] animate-pulse"
                     />
                   ))}
                 </div>
@@ -1509,7 +1513,7 @@ function ShopContent(): ReactNode {
               {!loading && error && (
                 <div
                   role="alert"
-                  className="max-w-xl mx-auto text-center border border-[#e9ecef] p-8 bg-[#f8f9fa] rounded-xl"
+                  className="max-w-xl mx-auto text-center border border-[#e9ecef] p-6 sm:p-8 bg-[#f8f9fa] rounded-xl"
                 >
                   <p className="font-bold text-[#212529]">We couldn&apos;t load products.</p>
                   <p className="mt-1 text-sm text-[#6c757d]">{error}</p>
@@ -1593,14 +1597,14 @@ function ShopContent(): ReactNode {
 
       <div
         aria-live="polite"
-        className={`fixed bottom-20 md:bottom-6 left-4 sm:left-auto sm:right-6 z-[60] max-w-[280px] bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
+        className={`fixed bottom-20 md:bottom-6 left-4 sm:left-auto sm:right-6 z-60 max-w-[280px] bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
           toast ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0 pointer-events-none"
         }`}
       >
         <span className="w-2 h-2 rounded-full bg-[#e91e63] shrink-0" />
         <span className="line-clamp-1">{toast ?? ""}</span>
       </div>
-    </>
+    </div>
   );
 }
 

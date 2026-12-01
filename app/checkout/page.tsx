@@ -1,7 +1,7 @@
 // app/checkout/page.tsx
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import Script from "next/script";
@@ -75,6 +75,13 @@ interface GoogleCredentialResponse {
   credential?: string;
 }
 
+interface GooglePromptNotification {
+  isNotDisplayed?: () => boolean;
+  getNotDisplayedReason?: () => string;
+  isSkippedMoment?: () => boolean;
+  getSkippedReason?: () => string;
+}
+
 declare global {
   interface Window {
     google?: {
@@ -84,8 +91,9 @@ declare global {
             client_id: string;
             callback: (response: GoogleCredentialResponse) => void;
             auto_select?: boolean;
+            use_fedcm_for_prompt?: boolean;
           }) => void;
-          prompt: () => void;
+          prompt: (momentListener?: (notification: GooglePromptNotification) => void) => void;
         };
       };
     };
@@ -140,6 +148,17 @@ const KUWAIT_MOBILE_RE: RegExp = /^[569]\d{7}$/;
    ============================================================ */
 function isKuwaitMobile(value: string): boolean {
   return KUWAIT_MOBILE_RE.test(normalizeKuwaitPhone(value.trim()));
+}
+
+function readExpressBuyNowItem(): CartItem | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const rawExpress = sessionStorage.getItem(EXPRESS_BUY_NOW_KEY);
+    if (!rawExpress) return null;
+    return JSON.parse(rawExpress) as CartItem;
+  } catch {
+    return null;
+  }
 }
 
 function clearStaleAuthTokens(): void {
@@ -324,13 +343,13 @@ function GoogleIcon(): ReactNode {
    FORM FIELDS
    ============================================================ */
 function inputClass(hasError: boolean): string {
-  return `w-full h-12 px-4 bg-white border rounded-md text-[15px] text-[#212529] placeholder:text-[#adb5bd] focus:outline-none focus:ring-2 focus:ring-[#e91e63]/20 focus:border-[#e91e63] ${
+  return `w-full max-w-full min-w-0 h-12 px-3.5 sm:px-4 bg-white border rounded-lg text-[16px] sm:text-[15px] text-[#212529] placeholder:text-[#adb5bd] transition-colors focus:outline-none focus:ring-2 focus:ring-[#e91e63]/20 focus:border-[#e91e63] ${
     hasError ? "border-[#dc3545]" : "border-[#dee2e6]"
   }`;
 }
 
 function selectClass(hasError: boolean): string {
-  return `${inputClass(hasError)} appearance-none bg-no-repeat bg-[length:16px] bg-[right_16px_center] pr-10`;
+  return `${inputClass(hasError)} appearance-none bg-no-repeat bg-size-[16px] bg-[right_14px_center] pr-10 truncate`;
 }
 
 const SELECT_CHEVRON_STYLE = {
@@ -348,7 +367,7 @@ function FieldLabel({
   children: ReactNode;
 }): ReactNode {
   return (
-    <label htmlFor={htmlFor} className="block mb-2 text-[13px] font-semibold text-[#212529]">
+    <label htmlFor={htmlFor} className="block mb-1.5 text-[13px] font-semibold text-[#212529]">
       {children}
       {optional ? (
         <span className="ml-1 font-normal text-[#6c757d]">(optional)</span>
@@ -362,7 +381,7 @@ function FieldLabel({
 function FieldError({ id, message }: { id: string; message?: string }): ReactNode {
   if (!message) return null;
   return (
-    <p id={id} role="alert" className="mt-1.5 text-[12px] text-[#dc3545]">
+    <p id={id} role="alert" className="mt-1.5 text-[12px] font-medium text-[#dc3545]">
       {message}
     </p>
   );
@@ -397,7 +416,7 @@ function TextField({
 }: TextFieldProps): ReactNode {
   const errorId: string = `${name}-error`;
   return (
-    <div className={className}>
+    <div className={`min-w-0 ${className}`}>
       <FieldLabel htmlFor={name} optional={optional}>
         {label}
       </FieldLabel>
@@ -430,7 +449,7 @@ function GovernorateField({
 }): ReactNode {
   const errorId: string = "governorate-error";
   return (
-    <div>
+    <div className="min-w-0">
       <FieldLabel htmlFor="governorate">Governorate</FieldLabel>
       <select
         id="governorate"
@@ -483,7 +502,7 @@ function AreaSelectField({
       : areas[0] ?? "";
 
   return (
-    <div>
+    <div className="min-w-0">
       <FieldLabel htmlFor="area">Area</FieldLabel>
       <select
         id="area"
@@ -542,16 +561,16 @@ function SectionCard({
   children: ReactNode;
 }): ReactNode {
   return (
-    <section className="bg-white border border-[#f1f5f9] rounded-lg p-5 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
-        <h2 className="flex items-center gap-3 text-[16px] font-bold text-[#212529]">
+    <section className="w-full min-w-0 bg-white border border-[#e9ecef] rounded-xl p-4 sm:p-6 shadow-[0_1px_4px_rgba(33,37,41,0.03)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-5 pb-3.5 border-b border-[#f1f5f9]">
+        <h2 className="flex items-center gap-2.5 text-[15px] sm:text-[17px] font-bold text-[#212529] min-w-0">
           <span className="w-7 h-7 rounded-full bg-[#e91e63] text-white text-[13px] font-bold flex items-center justify-center shrink-0">
             {step}
           </span>
-          <span>{title}</span>
+          <span className="truncate">{title}</span>
         </h2>
         {badge && (
-          <span className="rounded-full bg-[#fff5f8] px-3 py-1 text-[12px] font-semibold text-[#e91e63]">
+          <span className="rounded-full bg-[#fff5f8] border border-[#e91e63]/15 px-3 py-1 text-[11px] sm:text-[12px] font-semibold text-[#e91e63]">
             {badge}
           </span>
         )}
@@ -576,7 +595,7 @@ function OptionCard({
 }): ReactNode {
   return (
     <label
-      className={`flex items-start gap-3 p-4 border rounded-md cursor-pointer transition-colors ${
+      className={`flex items-start gap-3 p-4 border rounded-lg cursor-pointer transition-colors ${
         checked ? "border-[#e91e63] bg-[#fff5f8]" : "border-[#dee2e6] hover:border-[#e91e63]"
       }`}
     >
@@ -585,11 +604,11 @@ function OptionCard({
         name={name}
         checked={checked}
         onChange={onSelect}
-        className="mt-1 accent-[#e91e63]"
+        className="mt-1 accent-[#e91e63] shrink-0"
       />
       <span className="min-w-0">
-        <span className="block text-[15px] font-semibold text-[#212529]">{title}</span>
-        <span className="block mt-0.5 text-[13px] text-[#6c757d]">{description}</span>
+        <span className="block text-[14px] sm:text-[15px] font-semibold text-[#212529]">{title}</span>
+        <span className="block mt-0.5 text-[12.5px] sm:text-[13px] text-[#6c757d]">{description}</span>
       </span>
     </label>
   );
@@ -618,11 +637,13 @@ function OrderSummary({
   onRemove: (id: string) => void;
 }): ReactNode {
   return (
-    <aside className="lg:sticky lg:top-28 bg-[#f8f9fa] border border-[#f1f5f9] rounded-lg p-5 sm:p-6 min-w-0">
+    <aside className="w-full min-w-0 lg:sticky lg:top-24 bg-[#f8f9fa] border border-[#e9ecef] rounded-xl p-4 sm:p-6 shadow-[0_1px_4px_rgba(33,37,41,0.03)]">
       <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#dee2e6]">
-        <h2 className="text-[16px] font-bold uppercase tracking-wide">Order summary</h2>
+        <h2 className="text-[15px] sm:text-[16px] font-bold uppercase tracking-wide text-[#212529]">
+          Order summary
+        </h2>
         {isBuyNowMode && (
-          <span className="rounded bg-[#e91e63] px-2 py-0.5 text-[11px] font-bold uppercase text-white shrink-0">
+          <span className="rounded-md bg-[#e91e63] px-2.5 py-0.5 text-[11px] font-bold uppercase text-white shrink-0">
             Buy Now
           </span>
         )}
@@ -630,25 +651,25 @@ function OrderSummary({
 
       <ul className="divide-y divide-[#e9ecef]">
         {items.map((item) => (
-          <li key={item.id} className="flex gap-3 py-4">
-            <div className="w-16 h-16 shrink-0 bg-white border border-[#f1f5f9] rounded overflow-hidden">
+          <li key={item.id} className="flex gap-3 py-4 min-w-0">
+            <div className="w-16 h-16 shrink-0 bg-white border border-[#e9ecef] rounded-lg overflow-hidden">
               {item.image ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
               ) : null}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-[14px] font-medium text-[#212529] line-clamp-2 break-words">
+              <p className="text-[13.5px] sm:text-[14px] font-semibold text-[#212529] line-clamp-2 wrap-break-word">
                 {item.name}
               </p>
-              <div className="mt-2 flex items-center justify-between gap-3">
-                <div className="flex items-center h-8 border border-[#dee2e6] rounded-md bg-white shrink-0">
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center h-8 border border-[#dee2e6] rounded-lg bg-white shrink-0">
                   <button
                     type="button"
                     aria-label={`Decrease quantity of ${item.name}`}
                     onClick={() => onQuantityChange(item.id, item.quantity - 1)}
                     disabled={item.quantity <= 1}
-                    className="w-7 h-7 text-[15px] hover:text-[#e91e63] disabled:opacity-40"
+                    className="w-7 h-7 text-[15px] font-semibold hover:text-[#e91e63] disabled:opacity-40"
                   >
                     −
                   </button>
@@ -659,12 +680,12 @@ function OrderSummary({
                     type="button"
                     aria-label={`Increase quantity of ${item.name}`}
                     onClick={() => onQuantityChange(item.id, item.quantity + 1)}
-                    className="w-7 h-7 text-[15px] hover:text-[#e91e63]"
+                    className="w-7 h-7 text-[15px] font-semibold hover:text-[#e91e63]"
                   >
                     +
                   </button>
                 </div>
-                <span className="text-[14px] font-semibold text-[#212529] whitespace-nowrap">
+                <span className="text-[14px] font-bold text-[#212529] whitespace-nowrap">
                   {formatKD(item.price * item.quantity)}
                 </span>
               </div>
@@ -682,22 +703,26 @@ function OrderSummary({
         ))}
       </ul>
 
-      <dl className="mt-4 space-y-3 text-[14px]">
+      <dl className="mt-3 pt-4 border-t border-[#dee2e6] space-y-2.5 text-[14px]">
         <div className="flex justify-between gap-3">
-          <dt className="text-[#6c757d]">Subtotal ({itemCount} {itemCount === 1 ? "item" : "items"})</dt>
+          <dt className="text-[#6c757d]">
+            Subtotal ({itemCount} {itemCount === 1 ? "item" : "items"})
+          </dt>
           <dd className="font-semibold text-[#212529] whitespace-nowrap">{formatKD(subtotal)}</dd>
         </div>
         <div className="flex justify-between gap-3">
           <dt className="text-[#6c757d]">Delivery (Kuwait)</dt>
           <dd className="font-semibold text-[#212529] whitespace-nowrap">{formatKD(deliveryFee)}</dd>
         </div>
-        <div className="flex justify-between items-baseline gap-3 pt-4 border-t border-[#dee2e6]">
+        <div className="flex justify-between items-baseline gap-3 pt-3.5 border-t border-[#dee2e6]">
           <dt className="text-[16px] font-bold text-[#212529]">Total</dt>
-          <dd className="text-[20px] font-bold text-[#e91e63] whitespace-nowrap">{formatKD(total)}</dd>
+          <dd className="text-[20px] font-extrabold text-[#e91e63] whitespace-nowrap">
+            {formatKD(total)}
+          </dd>
         </div>
       </dl>
 
-      <ul className="mt-5 space-y-2 text-[13px] text-[#6c757d]">
+      <ul className="mt-5 pt-4 border-t border-[#e9ecef] space-y-2 text-[12.5px] text-[#6c757d]">
         <li className="flex items-center gap-2">
           <span className="text-[#198754] shrink-0">
             <LockIcon />
@@ -739,6 +764,36 @@ function CheckoutContent(): ReactNode {
   const submittingRef = useRef<boolean>(false);
   const idempotencyKeyRef = useRef<string>("");
   const trackedPurchaseRef = useRef<string | null>(null);
+  const googleInitializedRef = useRef<boolean>(false);
+
+  const handleGoogleCredential = useCallback((res: GoogleCredentialResponse): void => {
+    if (!res.credential) return;
+    const payload = parseGoogleJwt(res.credential);
+    if (!payload) return;
+    const split = splitNameParts(payload.name);
+    const first = (payload.given_name ?? split.first).trim();
+    const last = (payload.family_name ?? split.last).trim();
+    const email = (payload.email ?? "").trim();
+
+    setForm((prev) => ({
+      ...prev,
+      firstName: first || prev.firstName,
+      lastName: last || prev.lastName,
+      email: email || prev.email,
+    }));
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (first) delete next.firstName;
+      if (last) delete next.lastName;
+      if (email) delete next.email;
+      return next;
+    });
+    setGoogleNotice(
+      email
+        ? `Auto-filled from Google (${email}). Enter your +965 WhatsApp & address below.`
+        : "Auto-filled your name from Google. Enter your +965 WhatsApp & address below."
+    );
+  }, []);
 
   useEffect(() => {
     clearStaleAuthTokens();
@@ -746,41 +801,57 @@ function CheckoutContent(): ReactNode {
   }, []);
 
   useEffect(() => {
-    const sync = (): void => setCart(readCart());
-    sync();
+    const gsi = window.google?.accounts?.id;
+    if (!GOOGLE_CLIENT_ID || !googleReady || !gsi || googleInitializedRef.current) return;
 
-    if (isBuyNowMode) {
-      try {
-        const rawExpress = sessionStorage.getItem(EXPRESS_BUY_NOW_KEY);
-        if (rawExpress) {
-          setExpressItem(JSON.parse(rawExpress) as CartItem);
-        }
-      } catch {
-        // Fallback to regular cart
+    gsi.initialize({
+      client_id: GOOGLE_CLIENT_ID,
+      auto_select: false,
+      use_fedcm_for_prompt: true,
+      callback: handleGoogleCredential,
+    });
+    googleInitializedRef.current = true;
+  }, [googleReady, handleGoogleCredential]);
+
+  useEffect(() => {
+    let active = true;
+    const syncCart = (): void => {
+      if (!active) return;
+      setCart(readCart());
+      if (isBuyNowMode) {
+        setExpressItem(readExpressBuyNowItem());
+      } else {
+        setExpressItem(null);
       }
-    }
+    };
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setHydrated(true);
-    window.addEventListener(CART_EVENT, sync);
-    window.addEventListener("storage", sync);
+    const timer = window.setTimeout(() => {
+      syncCart();
+      if (active) setHydrated(true);
+    }, 0);
+
+    window.addEventListener(CART_EVENT, syncCart);
+    window.addEventListener("storage", syncCart);
     return () => {
-      window.removeEventListener(CART_EVENT, sync);
-      window.removeEventListener("storage", sync);
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener(CART_EVENT, syncCart);
+      window.removeEventListener("storage", syncCart);
     };
   }, [isBuyNowMode]);
 
+  const cleanPhoneDigits: string = useMemo(() => normalizeKuwaitPhone(form.phone), [form.phone]);
+  const isValidKuwaitPhone: boolean = KUWAIT_MOBILE_RE.test(cleanPhoneDigits);
+  const activeAutofillNotice: string | null = isValidKuwaitPhone ? autofillNotice : null;
+
   useEffect(() => {
-    const cleanDigits: string = normalizeKuwaitPhone(form.phone);
-    if (!KUWAIT_MOBILE_RE.test(cleanDigits)) {
-      setAutofillNotice(null);
-      return;
-    }
+    if (!isValidKuwaitPhone) return;
 
     try {
-      const savedRaw = localStorage.getItem(`${SAVED_KW_ADDRESS_PREFIX}${cleanDigits}`);
-      if (savedRaw) {
-        const saved = JSON.parse(savedRaw) as Partial<CheckoutForm>;
+      const savedRaw = localStorage.getItem(`${SAVED_KW_ADDRESS_PREFIX}${cleanPhoneDigits}`);
+      if (!savedRaw) return;
+      const saved = JSON.parse(savedRaw) as Partial<CheckoutForm>;
+      const timer = window.setTimeout(() => {
         setForm((prev) => ({
           ...prev,
           firstName: prev.firstName || saved.firstName || "",
@@ -795,11 +866,12 @@ function CheckoutContent(): ReactNode {
           apartment: prev.apartment || saved.apartment || "",
         }));
         setAutofillNotice("Welcome back! Saved Kuwait address autofilled from your WhatsApp number.");
-      }
+      }, 0);
+      return () => window.clearTimeout(timer);
     } catch {
       // Ignore storage errors
     }
-  }, [form.phone]);
+  }, [cleanPhoneDigits, isValidKuwaitPhone]);
 
   const activeItems: CartItem[] = useMemo(() => {
     if (isBuyNowMode && expressItem) return [expressItem];
@@ -821,46 +893,6 @@ function CheckoutContent(): ReactNode {
     });
   };
 
-  const triggerGooglePrompt = (): boolean => {
-    const gsi = window.google?.accounts?.id;
-    if (!gsi) return false;
-
-    gsi.initialize({
-      client_id: GOOGLE_CLIENT_ID,
-      auto_select: false,
-      callback: (res) => {
-        if (!res.credential) return;
-        const payload = parseGoogleJwt(res.credential);
-        if (!payload) return;
-        const split = splitNameParts(payload.name);
-        const first = (payload.given_name ?? split.first).trim();
-        const last = (payload.family_name ?? split.last).trim();
-        const email = (payload.email ?? "").trim();
-
-        setForm((prev) => ({
-          ...prev,
-          firstName: first || prev.firstName,
-          lastName: last || prev.lastName,
-          email: email || prev.email,
-        }));
-        setErrors((prev) => {
-          const next = { ...prev };
-          if (first) delete next.firstName;
-          if (last) delete next.lastName;
-          if (email) delete next.email;
-          return next;
-        });
-        setGoogleNotice(
-          email
-            ? `Auto-filled from Google (${email}). Enter your +965 WhatsApp & address below.`
-            : "Auto-filled your name from Google. Enter your +965 WhatsApp & address below."
-        );
-      },
-    });
-    gsi.prompt();
-    return true;
-  };
-
   const handleGoogleFill = (): void => {
     setSubmitError(null);
     if (!GOOGLE_CLIENT_ID) {
@@ -868,16 +900,27 @@ function CheckoutContent(): ReactNode {
       return;
     }
 
-    if (googleReady && triggerGooglePrompt()) {
+    const gsi = window.google?.accounts?.id;
+    if (!gsi) {
+      setGoogleNotice("Connecting to Google... please tap once more if the prompt does not appear.");
       return;
     }
 
-    if (triggerGooglePrompt()) {
-      setGoogleReady(true);
-      return;
+    if (!googleInitializedRef.current) {
+      gsi.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        auto_select: false,
+        use_fedcm_for_prompt: true,
+        callback: handleGoogleCredential,
+      });
+      googleInitializedRef.current = true;
     }
 
-    setGoogleNotice("Connecting to Google... please tap once more if the prompt does not appear.");
+    gsi.prompt((notification) => {
+      if (notification.isNotDisplayed?.() || notification.isSkippedMoment?.()) {
+        setGoogleNotice("Google prompt was dismissed or unavailable. You can fill your details below.");
+      }
+    });
   };
 
   const handleGovernorateChange = (newGov: string): void => {
@@ -950,10 +993,10 @@ function CheckoutContent(): ReactNode {
         idempotencyKeyRef.current || newIdempotencyKey()
       );
 
-      const cleanDigits: string = normalizeKuwaitPhone(form.phone);
+      const digits: string = normalizeKuwaitPhone(form.phone);
       try {
         localStorage.setItem(
-          `${SAVED_KW_ADDRESS_PREFIX}${cleanDigits}`,
+          `${SAVED_KW_ADDRESS_PREFIX}${digits}`,
           JSON.stringify({
             firstName: form.firstName.trim(),
             lastName: form.lastName.trim(),
@@ -1036,7 +1079,7 @@ function CheckoutContent(): ReactNode {
   const currentStep: number = showSuccess ? 2 : 1;
 
   return (
-    <>
+    <div className="w-full overflow-x-hidden">
       {GOOGLE_CLIENT_ID && (
         <Script
           src="https://accounts.google.com/gsi/client"
@@ -1045,37 +1088,43 @@ function CheckoutContent(): ReactNode {
         />
       )}
 
-      <section className="bg-[#f8f9fa] border-b border-[#f1f5f9]">
-        <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0 py-6 sm:py-8 text-center">
-          <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#212529]">Checkout</h1>
+      <section className="w-full bg-[#f8f9fa] border-b border-[#e9ecef]">
+        <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 text-center">
+          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#212529]">
+            Checkout
+          </h1>
           <nav aria-label="Breadcrumb" className="mt-2.5 text-xs sm:text-sm text-[#6c757d]">
-            <Link href="/" className="hover:text-[#e91e63] transition-colors">Home</Link>
+            <Link href="/" className="hover:text-[#e91e63] transition-colors">
+              Home
+            </Link>
             <span className="mx-2">/</span>
-            <span className="text-[#212529]">Checkout</span>
+            <span className="text-[#212529] font-medium">Checkout</span>
           </nav>
         </div>
       </section>
 
-      <section className="bg-white py-6 sm:py-10 pb-24 lg:pb-10">
-        <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0">
+      <section className="w-full bg-white py-6 sm:py-10 pb-24 lg:pb-12">
+        <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-8">
           <div className="mb-6 sm:mb-8">
             <CheckoutSteps current={currentStep} />
           </div>
 
           {!hydrated && (
-            <div className="grid gap-8 lg:grid-cols-[1fr_380px]" aria-busy="true">
-              <div className="h-[600px] bg-[#f8f9fa] rounded-lg animate-pulse" />
-              <div className="h-[400px] bg-[#f8f9fa] rounded-lg animate-pulse" />
+            <div className="grid gap-6 lg:gap-8 lg:grid-cols-[1fr_380px]" aria-busy="true">
+              <div className="h-[600px] bg-[#f8f9fa] rounded-xl border border-[#e9ecef] animate-pulse" />
+              <div className="h-[400px] bg-[#f8f9fa] rounded-xl border border-[#e9ecef] animate-pulse" />
             </div>
           )}
 
           {showEmpty && (
             <div className="max-w-md mx-auto text-center py-16">
               <p className="text-[18px] font-bold text-[#212529]">Your cart is empty</p>
-              <p className="mt-2 text-[14px] text-[#6c757d]">Add some products before checking out.</p>
+              <p className="mt-2 text-[14px] text-[#6c757d]">
+                Add some products before checking out.
+              </p>
               <Link
                 href="/shop"
-                className="mt-6 inline-flex h-12 px-8 items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-md transition-colors whitespace-nowrap"
+                className="mt-6 inline-flex h-12 px-8 items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-lg transition-colors whitespace-nowrap"
               >
                 Continue shopping
               </Link>
@@ -1087,10 +1136,14 @@ function CheckoutContent(): ReactNode {
               <span className="mx-auto w-16 h-16 rounded-full bg-[#e8f5ee] text-[#198754] flex items-center justify-center">
                 <CheckIcon />
               </span>
-              <h2 className="mt-5 text-[24px] font-bold text-[#212529]">Thank you for your order</h2>
+              <h2 className="mt-5 text-[24px] font-bold text-[#212529]">
+                Thank you for your order
+              </h2>
               <p className="mt-2 text-[15px] text-[#6c757d]">
-                Your order number is <span className="font-semibold text-[#212529]">#{orderRef}</span>. Updates will be
-                sent to your WhatsApp <span className="font-semibold text-[#212529]">{orderPhone}</span>.
+                Your order number is{" "}
+                <span className="font-semibold text-[#212529]">#{orderRef}</span>. Updates will be
+                sent to your WhatsApp{" "}
+                <span className="font-semibold text-[#212529]">{orderPhone}</span>.
               </p>
               <p className="mt-2 text-[13px] text-[#6c757d]">
                 Use your order number and mobile number to track your delivery anytime.
@@ -1098,13 +1151,13 @@ function CheckoutContent(): ReactNode {
               <div className="mt-8 flex flex-col sm:flex-row gap-3 justify-center">
                 <Link
                   href="/shop"
-                  className="h-12 px-8 inline-flex items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-md transition-colors whitespace-nowrap"
+                  className="h-12 px-8 inline-flex items-center justify-center bg-[#e91e63] hover:bg-[#c2185b] text-white text-[14px] font-semibold uppercase rounded-lg transition-colors whitespace-nowrap"
                 >
                   Continue shopping
                 </Link>
                 <Link
                   href="/orders"
-                  className="h-12 px-8 inline-flex items-center justify-center border border-[#dee2e6] hover:border-[#e91e63] hover:text-[#e91e63] text-[14px] font-semibold uppercase rounded-md transition-colors whitespace-nowrap"
+                  className="h-12 px-8 inline-flex items-center justify-center border border-[#dee2e6] hover:border-[#e91e63] hover:text-[#e91e63] text-[14px] font-semibold uppercase rounded-lg transition-colors whitespace-nowrap"
                 >
                   Track order
                 </Link>
@@ -1113,43 +1166,55 @@ function CheckoutContent(): ReactNode {
           )}
 
           {hydrated && activeItems.length > 0 && !showSuccess && (
-            <div className="grid gap-8 lg:grid-cols-[1fr_380px] items-start">
-              <div className="space-y-6 min-w-0">
-                <div className="bg-[#f8f9fa] border border-[#f1f5f9] rounded-lg p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="grid gap-6 lg:gap-8 lg:grid-cols-[1fr_380px] items-start">
+              <div className="space-y-5 sm:space-y-6 min-w-0 w-full">
+                <div className="w-full min-w-0 bg-[#f8f9fa] border border-[#e9ecef] rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
                   <div className="min-w-0">
                     <p className="text-[14px] font-bold text-[#212529]">
                       Guest Checkout — No Account or Password Required
                     </p>
                     <p className="text-[12px] text-[#6c757d] mt-0.5">
-                      1-Click Fill with Google for Name &amp; Gmail, or fill the Guest Checkout Form directly below.
+                      1-Click Fill with Google for Name &amp; Gmail, or fill the Guest Checkout Form
+                      directly below.
                     </p>
                     {googleNotice && (
-                      <p className="text-[12px] font-medium text-[#198754] mt-1.5">{googleNotice}</p>
+                      <p className="text-[12px] font-medium text-[#198754] mt-1.5">
+                        {googleNotice}
+                      </p>
                     )}
                   </div>
                   <button
                     type="button"
                     onClick={handleGoogleFill}
-                    className="h-11 px-4 rounded-md border border-[#dee2e6] bg-white hover:bg-[#f1f3f5] text-[#212529] text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 transition-colors whitespace-nowrap"
+                    className="w-full sm:w-auto h-11 px-4 rounded-lg border border-[#dee2e6] bg-white hover:bg-[#f1f3f5] text-[#212529] text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 transition-colors whitespace-nowrap"
                   >
                     <GoogleIcon />
                     <span>1-Click Fill with Google</span>
                   </button>
                 </div>
 
-                <form id="checkout-form" onSubmit={handleSubmit} noValidate className="space-y-6">
-                  <SectionCard step={1} title="WhatsApp & Contact Info" badge="WhatsApp-First • Email Optional">
-                    {autofillNotice && (
-                      <div className="mb-4 rounded-md border border-[#198754]/30 bg-[#e8f5ee] px-4 py-2.5 text-[13px] font-medium text-[#198754]">
-                        {autofillNotice}
+                <form
+                  id="checkout-form"
+                  onSubmit={handleSubmit}
+                  noValidate
+                  className="space-y-5 sm:space-y-6 w-full min-w-0"
+                >
+                  <SectionCard
+                    step={1}
+                    title="WhatsApp & Contact Info"
+                    badge="WhatsApp-First • Email Optional"
+                  >
+                    {activeAutofillNotice && (
+                      <div className="mb-4 rounded-lg border border-[#198754]/30 bg-[#e8f5ee] px-4 py-2.5 text-[13px] font-medium text-[#198754]">
+                        {activeAutofillNotice}
                       </div>
                     )}
 
-                    <div className="grid gap-5 sm:grid-cols-2">
-                      <div className="sm:col-span-2">
+                    <div className="grid gap-4 sm:gap-5 sm:grid-cols-2">
+                      <div className="sm:col-span-2 min-w-0">
                         <FieldLabel htmlFor="phone">Kuwait WhatsApp Number</FieldLabel>
-                        <div className="flex">
-                          <span className="inline-flex h-12 items-center rounded-l-md border border-r-0 border-[#dee2e6] bg-[#f8f9fa] px-4 text-[15px] font-semibold text-[#212529] shrink-0">
+                        <div className="flex w-full min-w-0">
+                          <span className="inline-flex h-12 items-center rounded-l-lg border border-r-0 border-[#dee2e6] bg-[#f8f9fa] px-3.5 sm:px-4 text-[15px] font-semibold text-[#212529] shrink-0">
                             +965
                           </span>
                           <input
@@ -1166,7 +1231,7 @@ function CheckoutContent(): ReactNode {
                             onChange={(e) =>
                               updateField("phone", e.target.value.replace(/\D/g, "").slice(0, 8))
                             }
-                            className={`${inputClass(Boolean(errors.phone))} rounded-l-none min-w-0`}
+                            className={`${inputClass(Boolean(errors.phone))} rounded-l-none flex-1 min-w-0`}
                           />
                         </div>
                         <FieldError id="phone-error" message={errors.phone} />
@@ -1192,7 +1257,7 @@ function CheckoutContent(): ReactNode {
                   </SectionCard>
 
                   <SectionCard step={2} title="Kuwait Delivery Address">
-                    <div className="grid gap-5 sm:grid-cols-2">
+                    <div className="grid gap-4 sm:gap-5 sm:grid-cols-2">
                       <TextField
                         name="firstName"
                         label="First name"
@@ -1253,7 +1318,7 @@ function CheckoutContent(): ReactNode {
                         onChange={(v) => updateField("building", v)}
                         autoComplete="address-line2"
                       />
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-2 gap-3 sm:gap-4 min-w-0">
                         <TextField
                           name="floor"
                           label="Floor"
@@ -1274,7 +1339,7 @@ function CheckoutContent(): ReactNode {
                         />
                       </div>
 
-                      <div className="sm:col-span-2">
+                      <div className="sm:col-span-2 min-w-0">
                         <FieldLabel htmlFor="deliveryNote" optional>
                           Delivery instructions
                         </FieldLabel>
@@ -1285,7 +1350,7 @@ function CheckoutContent(): ReactNode {
                           value={form.deliveryNote}
                           onChange={(e) => updateField("deliveryNote", e.target.value)}
                           placeholder="Landmark, gate color or other directions for the driver"
-                          className="w-full px-4 py-3 bg-white border border-[#dee2e6] rounded-md text-[15px] placeholder:text-[#adb5bd] focus:outline-none focus:ring-2 focus:ring-[#e91e63]/20 focus:border-[#e91e63] resize-none"
+                          className="w-full max-w-full min-w-0 px-3.5 sm:px-4 py-3 bg-white border border-[#dee2e6] rounded-lg text-[16px] sm:text-[15px] placeholder:text-[#adb5bd] focus:outline-none focus:ring-2 focus:ring-[#e91e63]/20 focus:border-[#e91e63] resize-none"
                         />
                       </div>
                     </div>
@@ -1315,19 +1380,28 @@ function CheckoutContent(): ReactNode {
                   </SectionCard>
 
                   {submitError && (
-                    <div role="alert" className="border border-[#f5c2c7] bg-[#f8d7da] text-[#842029] text-[14px] p-4 rounded-md">
+                    <div
+                      role="alert"
+                      className="border border-[#f5c2c7] bg-[#f8d7da] text-[#842029] text-[14px] p-4 rounded-lg"
+                    >
                       {submitError}
                     </div>
                   )}
 
-                  <div className="bg-white border border-[#f1f5f9] rounded-lg p-5 sm:p-6">
+                  <div className="w-full min-w-0 bg-white border border-[#e9ecef] rounded-xl p-4 sm:p-6 shadow-[0_1px_4px_rgba(33,37,41,0.03)]">
                     <p className="text-[13px] text-[#6c757d] mb-4">
                       By placing your order you agree to our{" "}
-                      <Link href="/refund-policy" className="text-[#e91e63] underline underline-offset-2">
+                      <Link
+                        href="/refund-policy"
+                        className="text-[#e91e63] underline underline-offset-2"
+                      >
                         Refund and Returns Policy
                       </Link>{" "}
                       and{" "}
-                      <Link href="/privacy-policy" className="text-[#e91e63] underline underline-offset-2">
+                      <Link
+                        href="/privacy-policy"
+                        className="text-[#e91e63] underline underline-offset-2"
+                      >
                         Privacy Policy
                       </Link>
                       .
@@ -1335,7 +1409,7 @@ function CheckoutContent(): ReactNode {
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full h-14 bg-[#e91e63] hover:bg-[#c2185b] disabled:opacity-70 disabled:cursor-wait active:scale-[0.99] text-white text-[15px] font-bold uppercase tracking-wide rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] focus-visible:ring-offset-2 whitespace-nowrap"
+                      className="w-full h-13 sm:h-14 bg-[#e91e63] hover:bg-[#c2185b] disabled:opacity-70 disabled:cursor-wait active:scale-[0.99] text-white text-[14px] sm:text-[15px] font-bold uppercase tracking-wide rounded-lg transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e91e63] focus-visible:ring-offset-2 whitespace-nowrap"
                     >
                       {submitting ? "Placing order..." : `Place order · ${formatKD(total)}`}
                     </button>
@@ -1357,7 +1431,30 @@ function CheckoutContent(): ReactNode {
           )}
         </div>
       </section>
-    </>
+
+      {hydrated && activeItems.length > 0 && !showSuccess && (
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#e9ecef] px-4 py-3 shadow-[0_-4px_16px_rgba(33,37,41,0.08)]">
+          <div className="max-w-lg mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6c757d]">
+                Total ({itemCount} {itemCount === 1 ? "item" : "items"})
+              </p>
+              <p className="text-[17px] font-extrabold text-[#212529] whitespace-nowrap">
+                {formatKD(total)}
+              </p>
+            </div>
+            <button
+              type="submit"
+              form="checkout-form"
+              disabled={submitting}
+              className="h-11 px-5 bg-[#e91e63] hover:bg-[#c2185b] disabled:opacity-70 text-white text-[13px] font-bold uppercase tracking-wide rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {submitting ? "Placing..." : "Place Order"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
