@@ -1,6 +1,6 @@
 // app/api/orders/track/route.ts
 import { NextResponse } from "next/server";
-import { wcFetch, WooError } from "@/lib/woocommerce";
+import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import {
   STATUS_LABELS,
   TIMELINE_STEPS,
@@ -10,39 +10,27 @@ import {
   type TrackedOrder,
 } from "@/lib/orders";
 
-interface WcMeta {
-  key: string;
-  value: unknown;
+interface DbOrderRow {
+  id: number;
+  order_number: string;
+  status: string;
+  currency: string | null;
+  subtotal: number | string | null;
+  shipping_fee: number | string | null;
+  total: number | string | null;
+  customer_phone: string | null;
+  customer_email: string | null;
+  created_at: string;
 }
 
-interface WcLineItem {
+interface DbOrderItemRow {
+  order_id: number;
   name: string;
   quantity: number;
-  total: string;
+  line_total: number | string | null;
 }
 
-interface WcShipmentTracking {
-  tracking_provider?: string;
-  custom_tracking_provider?: string;
-  tracking_number?: string;
-  custom_tracking_link?: string;
-  tracking_link?: string;
-}
-
-interface WcOrderFull {
-  id: number;
-  number: string;
-  status: string;
-  date_created: string;
-  total: string;
-  currency: string;
-  shipping_total: string;
-  billing: { email: string; phone: string };
-  line_items: WcLineItem[];
-  meta_data: WcMeta[];
-}
-
-const ORDER_NUMBER_RE: RegExp = /^\d{1,12}$/;
+const ORDER_NUMBER_RE: RegExp = /^[A-Za-z0-9_-]{3,64}$/;
 const MAX_CONTACT_LENGTH: number = 120;
 const NOT_FOUND_MESSAGE: string =
   "We could not find an order with those details. Please check the order number and the mobile number or email you used at checkout.";
@@ -57,80 +45,40 @@ const KNOWN_STATUSES: ReadonlyArray<OrderStatus> = [
   "failed",
 ];
 
-const TRACKING_NUMBER_KEYS: ReadonlyArray<string> = ["_tracking_number", "tracking_number"];
-const CARRIER_KEYS: ReadonlyArray<string> = ["_tracking_provider", "_carrier", "carrier"];
-const TRACKING_URL_KEYS: ReadonlyArray<string> = ["_tracking_url", "tracking_url", "_tracking_link"];
-
 function phoneKey(value: string): string {
   const digits: string = value.replace(/\D/g, "");
   return digits.length >= 8 ? digits.slice(-8) : "";
 }
 
-function contactMatches(contact: string, billing: { email: string; phone: string }): boolean {
+function contactMatches(
+  contact: string,
+  customer: { email: string | null; phone: string | null }
+): boolean {
   const entered: string = contact.trim();
 
   if (entered.includes("@")) {
-    return entered.toLowerCase() === (billing.email ?? "").trim().toLowerCase();
+    return entered.toLowerCase() === (customer.email ?? "").trim().toLowerCase();
   }
 
   const enteredPhone: string = phoneKey(entered);
   if (enteredPhone === "") return false;
-  return enteredPhone === phoneKey(billing.phone ?? "");
-}
-
-function metaString(meta: WcMeta[], keys: ReadonlyArray<string>): string | null {
-  for (const key of keys) {
-    const found: WcMeta | undefined = meta.find((m) => m.key === key);
-    if (found && typeof found.value === "string" && found.value.trim() !== "") {
-      return found.value.trim();
-    }
-  }
-  return null;
-}
-
-function isHttpUrl(value: string | null): value is string {
-  if (value === null) return false;
-  try {
-    const url: URL = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-function extractTracking(order: WcOrderFull): {
-  trackingNumber: string | null;
-  carrier: string | null;
-  trackingUrl: string | null;
-} {
-  const pluginEntry: WcShipmentTracking | undefined = order.meta_data
-    .filter((m) => m.key === "_wc_shipment_tracking_items")
-    .map((m) => (Array.isArray(m.value) ? (m.value[0] as WcShipmentTracking | undefined) : undefined))
-    .find((v) => v !== undefined);
-
-  if (pluginEntry && pluginEntry.tracking_number) {
-    const link: string | null = pluginEntry.custom_tracking_link ?? pluginEntry.tracking_link ?? null;
-    return {
-      trackingNumber: pluginEntry.tracking_number,
-      carrier: pluginEntry.custom_tracking_provider || pluginEntry.tracking_provider || null,
-      trackingUrl: isHttpUrl(link) ? link : null,
-    };
-  }
-
-  const url: string | null = metaString(order.meta_data, TRACKING_URL_KEYS);
-  return {
-    trackingNumber: metaString(order.meta_data, TRACKING_NUMBER_KEYS),
-    carrier: metaString(order.meta_data, CARRIER_KEYS),
-    trackingUrl: isHttpUrl(url) ? url : null,
-  };
+  return enteredPhone === phoneKey(customer.phone ?? "");
 }
 
 function toStatus(raw: string): OrderStatus {
-  return (KNOWN_STATUSES as ReadonlyArray<string>).includes(raw) ? (raw as OrderStatus) : "processing";
+  const normalized = raw.trim().toLowerCase();
+  return (KNOWN_STATUSES as ReadonlyArray<string>).includes(normalized)
+    ? (normalized as OrderStatus)
+    : "processing";
 }
 
 function buildTimeline(status: OrderStatus): TimelineStep[] {
-  const rank: Record<string, number> = { pending: 0, "on-hold": 0, processing: 1, completed: 2 };
+  const rank: Record<string, number> = {
+    pending: 0,
+    "on-hold": 0,
+    processing: 1,
+    completed: 2,
+  };
   const currentIndex: number = rank[status] ?? 1;
 
   return TIMELINE_STEPS.map((step, index): TimelineStep => ({
@@ -141,47 +89,9 @@ function buildTimeline(status: OrderStatus): TimelineStep[] {
   }));
 }
 
-function toTrackedOrder(order: WcOrderFull): TrackedOrder {
-  const status: OrderStatus = toStatus(order.status);
-  const items: TrackedItem[] = order.line_items.map((line) => ({
-    name: line.name,
-    quantity: line.quantity,
-    total: line.total,
-  }));
-  const tracking = extractTracking(order);
-
-  return {
-    orderNumber: order.number,
-    status,
-    statusLabel: STATUS_LABELS[status],
-    dateCreated: order.date_created,
-    total: order.total,
-    currency: order.currency,
-    shippingTotal: order.shipping_total,
-    items,
-    trackingNumber: tracking.trackingNumber,
-    carrier: tracking.carrier,
-    trackingUrl: tracking.trackingUrl,
-    timeline: buildTimeline(status),
-  };
-}
-
-async function lookupOrderByNumber(orderNumber: string): Promise<WcOrderFull | null> {
-  try {
-    const direct = await wcFetch<WcOrderFull>(`/orders/${orderNumber}`);
-    if (String(direct.number) === orderNumber || String(direct.id) === orderNumber) {
-      return direct;
-    }
-  } catch (err: unknown) {
-    if (!(err instanceof WooError && err.status === 404)) {
-      throw err;
-    }
-  }
-
-  const candidates = await wcFetch<WcOrderFull[]>(
-    `/orders?search=${encodeURIComponent(orderNumber)}&per_page=10`
-  );
-  return candidates.find((o) => String(o.number) === orderNumber) ?? null;
+function toMoneyString(raw: number | string | null | undefined): string {
+  const n = typeof raw === "number" ? raw : parseFloat(String(raw ?? "0"));
+  return Number.isFinite(n) ? n.toFixed(3) : "0.000";
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
@@ -196,30 +106,87 @@ export async function POST(request: Request): Promise<NextResponse> {
       typeof b.orderNumber === "string" ? b.orderNumber.trim().replace(/^#/, "") : "";
     const contact: string = typeof b.contact === "string" ? b.contact.trim() : "";
 
-    if (!ORDER_NUMBER_RE.test(orderNumber) || contact.length < 5 || contact.length > MAX_CONTACT_LENGTH) {
+    if (
+      !ORDER_NUMBER_RE.test(orderNumber) ||
+      contact.length < 5 ||
+      contact.length > MAX_CONTACT_LENGTH
+    ) {
       return NextResponse.json(
         { error: "Please enter a valid order number and mobile number or email." },
         { status: 400 }
       );
     }
 
-    const order = await lookupOrderByNumber(orderNumber);
-    if (!order || !contactMatches(contact, order.billing)) {
+    const supabase = getSupabaseAdmin();
+
+    let { data: orderRow, error: orderErr } = await supabase
+      .from("orders")
+      .select(
+        "id, order_number, status, currency, subtotal, shipping_fee, total, customer_phone, customer_email, created_at"
+      )
+      .ilike("order_number", orderNumber)
+      .maybeSingle();
+
+    if (!orderRow && !orderErr && /^\d{1,12}$/.test(orderNumber)) {
+      const byId = await supabase
+        .from("orders")
+        .select(
+          "id, order_number, status, currency, subtotal, shipping_fee, total, customer_phone, customer_email, created_at"
+        )
+        .eq("id", Number(orderNumber))
+        .maybeSingle();
+      orderRow = byId.data;
+      orderErr = byId.error;
+    }
+
+    if (orderErr) {
+      throw new Error(orderErr.message || "Failed to look up order.");
+    }
+
+    const order = orderRow as DbOrderRow | null;
+    if (
+      !order ||
+      !contactMatches(contact, {
+        email: order.customer_email,
+        phone: order.customer_phone,
+      })
+    ) {
       return NextResponse.json({ error: NOT_FOUND_MESSAGE }, { status: 404 });
     }
 
-    return NextResponse.json(toTrackedOrder(order), { status: 200 });
-  } catch (err: unknown) {
-    if (err instanceof WooError) {
-      if (err.status === 401 || err.status === 403) {
-        console.error("[track] WooCommerce auth rejected. Check WC_CONSUMER_KEY/SECRET and key permissions.");
-      }
-      console.error("[track] WooCommerce error:", err.status, err.message);
-      return NextResponse.json(
-        { error: "We could not look up your order right now. Please try again in a moment." },
-        { status: 502 }
-      );
+    const { data: itemRows, error: itemsErr } = await supabase
+      .from("order_items")
+      .select("order_id, name, quantity, line_total")
+      .eq("order_id", order.id);
+
+    if (itemsErr) {
+      throw new Error(itemsErr.message || "Failed to load order items.");
     }
+
+    const items: TrackedItem[] = ((itemRows ?? []) as DbOrderItemRow[]).map((item) => ({
+      name: item.name,
+      quantity: Number(item.quantity) || 1,
+      total: toMoneyString(item.line_total),
+    }));
+
+    const status: OrderStatus = toStatus(order.status);
+    const tracked: TrackedOrder = {
+      orderNumber: String(order.order_number),
+      status,
+      statusLabel: STATUS_LABELS[status],
+      dateCreated: order.created_at,
+      total: toMoneyString(order.total),
+      currency: order.currency || "KWD",
+      shippingTotal: toMoneyString(order.shipping_fee),
+      items,
+      trackingNumber: null,
+      carrier: null,
+      trackingUrl: null,
+      timeline: buildTimeline(status),
+    };
+
+    return NextResponse.json(tracked, { status: 200 });
+  } catch (err: unknown) {
     console.error("[track] Unexpected error:", err);
     return NextResponse.json({ error: "Unable to track order." }, { status: 500 });
   }

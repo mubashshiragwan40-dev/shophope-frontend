@@ -11,6 +11,7 @@ import type { TimelineStep, TrackedOrder } from "@/lib/orders";
    ============================================================ */
 const TRACK_API: string = "/api/orders/track";
 const CLOSED_STATUSES: ReadonlyArray<string> = ["cancelled", "refunded", "failed"];
+const ORDER_NUMBER_RE: RegExp = /^[A-Za-z0-9_-]{3,64}$/;
 
 /* ============================================================
    HELPERS
@@ -100,9 +101,10 @@ export default function OrdersTrackingPage(): ReactNode {
     event.preventDefault();
     if (loading) return;
 
+    const cleanOrderNumber: string = orderNumber.trim().replace(/^#/, "");
     const nextErrors: { orderNumber?: string; contact?: string } = {};
-    if (!/^\d{1,12}$/.test(orderNumber.trim().replace(/^#/, ""))) {
-      nextErrors.orderNumber = "Enter the order number from your confirmation (digits only).";
+    if (!ORDER_NUMBER_RE.test(cleanOrderNumber)) {
+      nextErrors.orderNumber = "Enter the order number from your confirmation.";
     }
     if (contact.trim().length < 5) {
       nextErrors.contact = "Enter the email or mobile number used at checkout.";
@@ -123,7 +125,7 @@ export default function OrdersTrackingPage(): ReactNode {
       const res = await fetch(TRACK_API, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderNumber: orderNumber.trim(), contact: contact.trim() }),
+        body: JSON.stringify({ orderNumber: cleanOrderNumber, contact: contact.trim() }),
       });
 
       const data: unknown = await res.json().catch(() => null);
@@ -144,11 +146,10 @@ export default function OrdersTrackingPage(): ReactNode {
     }
   };
 
-  const subtotal: number = order ? Number(order.total) - Number(order.shippingTotal) : 0;
+  const subtotal: number = order ? Math.max(0, Number(order.total) - Number(order.shippingTotal)) : 0;
 
   return (
     <>
-      {/* Title and breadcrumb */}
       <section className="bg-[#f8f9fa] border-b border-[#f1f5f9]">
         <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0 py-8 text-center">
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Track your order</h1>
@@ -162,7 +163,6 @@ export default function OrdersTrackingPage(): ReactNode {
 
       <section className="bg-white py-10 sm:py-12">
         <div className="max-w-[640px] mx-auto px-4 sm:px-6">
-          {/* Lookup form */}
           <form onSubmit={handleSubmit} noValidate className="bg-white border border-[#f1f5f9] rounded-lg p-5 sm:p-6 shadow-[0_2px_12px_rgba(33,37,41,0.04)] space-y-5">
             <p className="text-[14px] text-[#6c757d]">
               Enter your order number and the email or mobile number you used at checkout.
@@ -173,9 +173,8 @@ export default function OrdersTrackingPage(): ReactNode {
               <input
                 id="orderNumber"
                 name="orderNumber"
-                inputMode="numeric"
                 autoComplete="off"
-                placeholder="e.g. 1042"
+                placeholder="e.g. SH-123456-789 or 1042"
                 value={orderNumber}
                 onChange={(e) => {
                   setOrderNumber(e.target.value);
@@ -226,7 +225,6 @@ export default function OrdersTrackingPage(): ReactNode {
             </div>
           )}
 
-          {/* Result */}
           {order && (
             <section className="mt-8 bg-white border border-[#f1f5f9] rounded-lg p-5 sm:p-6 shadow-[0_2px_12px_rgba(33,37,41,0.04)]" aria-live="polite">
               <div className="flex flex-wrap items-center justify-between gap-3">
