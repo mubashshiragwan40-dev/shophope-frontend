@@ -53,14 +53,6 @@ interface VideoTile {
   src: string;
 }
 
-interface CategorySummary {
-  name: string;
-  slug: string;
-  count: number;
-  startingPrice: number | null;
-  sampleImage: string | null;
-}
-
 const HERO_SLIDES: HeroSlide[] = [
   {
     id: 1,
@@ -200,14 +192,6 @@ function formatCartVariationName(
   const stripped = rawVar.replace(new RegExp(`^${escaped}\\s*[-–—|:]\\s*`, "i"), "").trim();
   if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) return cleanProduct;
   return `${cleanProduct} — ${stripped}`;
-}
-
-function slugifyCategory(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/&/g, "and")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
@@ -651,219 +635,6 @@ function FeaturedProductsSection({
   );
 }
 
-function CategoryPurchaseSection({
-  products,
-  loading,
-  error,
-  wishlist,
-  onAdd,
-  onBuyNow,
-  onToggleWishlist,
-}: Omit<ShowcaseSectionProps, "onRetry">): ReactNode {
-  const [selectedSlug, setSelectedSlug] = useState<string>("ALL");
-
-  const categories: CategorySummary[] = useMemo(() => {
-    const map = new Map<string, CategorySummary>();
-
-    for (const product of products) {
-      const unitPrice = product.effectivePriceNum ?? parseAmount(product.price);
-      const imgUrl = product.image?.sourceUrl ?? null;
-
-      for (const cat of product.productCategories?.nodes ?? []) {
-        if (!cat.name || cat.name.toLowerCase() === "uncategorized") continue;
-        const slug = (cat.slug || slugifyCategory(cat.name)).toLowerCase();
-        const existing = map.get(slug);
-
-        if (!existing) {
-          map.set(slug, {
-            name: cat.name,
-            slug,
-            count: 1,
-            startingPrice: unitPrice,
-            sampleImage: imgUrl,
-          });
-        } else {
-          existing.count += 1;
-          if (
-            unitPrice !== null &&
-            (existing.startingPrice === null || unitPrice < existing.startingPrice)
-          ) {
-            existing.startingPrice = unitPrice;
-          }
-          if (!existing.sampleImage && imgUrl) {
-            existing.sampleImage = imgUrl;
-          }
-        }
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [products]);
-
-  const activeCategoryObj: CategorySummary | null = useMemo(
-    () => categories.find((c) => c.slug === selectedSlug) ?? null,
-    [categories, selectedSlug]
-  );
-
-  const filteredByCategory: StorefrontProduct[] = useMemo(() => {
-    const list =
-      selectedSlug === "ALL"
-        ? products
-        : products.filter((p) =>
-            (p.productCategories?.nodes ?? []).some(
-              (c) => (c.slug || slugifyCategory(c.name)).toLowerCase() === selectedSlug
-            )
-          );
-    return list.slice(0, 8);
-  }, [products, selectedSlug]);
-
-  if (!loading && (error || categories.length === 0)) {
-    return null;
-  }
-
-  return (
-    <section
-      className="bg-[#f8f9fa] py-8 sm:py-13 border-t border-[#e9ecef]"
-      aria-labelledby="category-purchase-title"
-    >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 mb-6 border-b border-[#dee2e6]">
-          <div>
-            <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-[#495057]">
-              Structured Department Directory
-            </p>
-            <h2
-              id="category-purchase-title"
-              className="mt-1 text-xl sm:text-3xl font-bold tracking-tight text-[#212529]"
-            >
-              Shop by Category
-            </h2>
-          </div>
-
-          <Link
-            href={
-              activeCategoryObj
-                ? `/shop?category=${encodeURIComponent(activeCategoryObj.slug)}`
-                : "/shop"
-            }
-            className="inline-flex h-9 sm:h-10 px-4 items-center justify-center gap-1.5 rounded-lg border border-[#dee2e6] bg-white hover:border-[#c2185b] text-[#212529] hover:text-[#c2185b] text-xs font-semibold uppercase tracking-wide transition-colors w-fit whitespace-nowrap"
-          >
-            <span>
-              {activeCategoryObj ? `Browse ${activeCategoryObj.name}` : "Explore all departments"}
-            </span>
-            <ArrowRightIcon />
-          </Link>
-        </div>
-
-        {loading ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 mb-7">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div
-                key={i}
-                className="h-24 rounded-xl bg-white border border-[#e9ecef] animate-pulse"
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 mb-7">
-            {categories.slice(0, 8).map((cat) => {
-              const isSelected = selectedSlug === cat.slug;
-              return (
-                <div
-                  key={cat.slug}
-                  className={`group flex items-center gap-3 p-3 rounded-xl border transition-all ${
-                    isSelected
-                      ? "bg-[#212529] border-[#212529] text-white shadow-md"
-                      : "bg-white border-[#e9ecef] text-[#212529] hover:border-[#c2185b] shadow-[0_1px_3px_rgba(33,37,41,0.03)]"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSlug(isSelected ? "ALL" : cat.slug)}
-                    className="flex items-center gap-3 flex-1 min-w-0 text-left focus:outline-none"
-                  >
-                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-lg overflow-hidden bg-[#f8f9fa] border border-[#e9ecef] shrink-0">
-                      <ProtectedProductImage
-                        src={cat.sampleImage}
-                        alt={cat.name}
-                        imgClassName="w-full h-full object-cover"
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p
-                        className={`text-xs sm:text-sm font-bold truncate ${
-                          isSelected ? "text-white" : "text-[#212529] group-hover:text-[#c2185b]"
-                        }`}
-                      >
-                        {cat.name}
-                      </p>
-                      <p
-                        className={`mt-0.5 text-[11px] font-medium ${
-                          isSelected ? "text-white/80" : "text-[#6c757d]"
-                        }`}
-                      >
-                        {cat.count} {cat.count === 1 ? "item" : "items"}
-                        {cat.startingPrice !== null ? ` · From ${formatKD(cat.startingPrice)}` : ""}
-                      </p>
-                    </div>
-                  </button>
-
-                  <Link
-                    href={`/shop?category=${encodeURIComponent(cat.slug)}`}
-                    aria-label={`Open ${cat.name} department`}
-                    title={`Open ${cat.name}`}
-                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                      isSelected
-                        ? "bg-white/15 text-white hover:bg-[#c2185b]"
-                        : "bg-[#f8f9fa] text-[#495057] hover:bg-[#c2185b] hover:text-white"
-                    }`}
-                  >
-                    <ArrowRightIcon />
-                  </Link>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {!loading && filteredByCategory.length > 0 && (
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <p className="text-xs sm:text-sm font-semibold text-[#495057]">
-                {activeCategoryObj
-                  ? `Showing top picks in ${activeCategoryObj.name}`
-                  : "Quick purchase across all departments"}
-              </p>
-              {selectedSlug !== "ALL" && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedSlug("ALL")}
-                  className="text-xs font-semibold text-[#c2185b] hover:underline"
-                >
-                  Show all categories
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-              {filteredByCategory.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  isWishlisted={wishlist.includes(product.id)}
-                  onToggleWishlist={onToggleWishlist}
-                  onAdd={onAdd}
-                  onBuyNow={onBuyNow}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
 function TrendingSection(): ReactNode {
   return (
     <section
@@ -1199,15 +970,6 @@ export default function HomePage(): ReactNode {
         error={error}
         wishlist={wishlist}
         onRetry={() => setReloadKey((k) => k + 1)}
-        onAdd={handleAddToCart}
-        onBuyNow={handleBuyNow}
-        onToggleWishlist={handleToggleWishlist}
-      />
-      <CategoryPurchaseSection
-        products={products}
-        loading={loading}
-        error={error}
-        wishlist={wishlist}
         onAdd={handleAddToCart}
         onBuyNow={handleBuyNow}
         onToggleWishlist={handleToggleWishlist}
