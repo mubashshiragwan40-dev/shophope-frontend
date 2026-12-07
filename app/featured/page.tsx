@@ -1,7 +1,7 @@
 // app/featured/page.tsx
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
@@ -32,20 +32,45 @@ interface GraphQLProduct extends QuickSelectProduct {
   productCategories: { nodes: GraphQLCategory[] } | null;
 }
 
-interface FeaturedQueryData {
+interface GraphQLPageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+interface FeaturedBatchData {
   products?: {
+    pageInfo?: GraphQLPageInfo;
     nodes: GraphQLProduct[];
   };
 }
 
 type SortKey = "default" | "price-asc" | "price-desc" | "name-asc";
 
-const FEATURED_CACHE_KEY = "featured:products:v1";
-const PAGE_SIZE = 12;
+const BATCH_SIZE = 24;
 
-const FEATURED_PRODUCTS_QUERY = `
-  query GetFeaturedCatalog {
-    products(first: 100) {
+const FEATURED_STREAM_QUERY = `
+  query GetFeaturedStream(
+    $first: Int!
+    $after: String
+    $category: String
+    $onSale: Boolean
+    $featured: Boolean
+    $orderby: [ProductsOrderbyInput]
+  ) {
+    products(
+      first: $first
+      after: $after
+      where: {
+        category: $category
+        onSale: $onSale
+        featured: $featured
+        orderby: $orderby
+      }
+    ) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       nodes {
         id
         databaseId
@@ -151,6 +176,19 @@ function formatCartVariationName(
   return `${cleanProduct} — ${stripped}`;
 }
 
+function getServerOrderBy(sort: SortKey): Array<{ field: string; order: string }> | null {
+  switch (sort) {
+    case "price-asc":
+      return [{ field: "PRICE", order: "ASC" }];
+    case "price-desc":
+      return [{ field: "PRICE", order: "DESC" }];
+    case "name-asc":
+      return [{ field: "TITLE", order: "ASC" }];
+    default:
+      return null;
+  }
+}
+
 function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -161,20 +199,27 @@ function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
 
 export default function FeaturedPage(): ReactNode {
   const router = useRouter();
-  const [allProducts, setAllProducts] = useState<GraphQLProduct[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [products, setProducts] = useState<GraphQLProduct[]>([]);
+  const [endCursor, setEndCursor] = useState<string | null>(null);
+  const [hasNextPage, setHasNextPage] = useState<boolean>(false);
+
+  const [initialLoading, setInitialLoading] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState<number>(0);
 
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const [onSaleOnly, setOnSaleOnly] = useState<boolean>(false);
   const [sort, setSort] = useState<SortKey>("default");
-  const [page, setPage] = useState<number>(1);
 
   const [wishlist, setWishlist] = useState<string[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [quickSelectProduct, setQuickSelectProduct] = useState<GraphQLProduct | null>(null);
   const [quickSelectAction, setQuickSelectAction] = useState<QuickSelectAction | null>(null);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const isFetchingMoreRef = useRef<boolean>(false);
+  const streamGenRef = useRef<number>(0);
 
   useEffect(() => {
     const sync = (): void => setWishlist(readWishlist().map((i) => i.id));
@@ -187,49 +232,170 @@ export default function FeaturedPage(): ReactNode {
     };
   }, []);
 
+  const streamKey = useMemo(
+    () =>
+      `featured:stream:v1:${selectedCategory.toLowerCase()}|${onSaleOnly ? "sale" : "any"}|${sort}`,
+    [selectedCategory, onSaleOnly, sort]
+  );
+
+  const buildVars = useCallback(
+    (after: string | null, useFeaturedFlag: boolean): Record<string, unknown> => ({
+      first: BATCH_SIZE,
+      after,
+      category: selectedCategory === "ALL" ? null : selectedCategory,
+      onSale: onSaleOnly ? true : null,
+      featured: useFeaturedFlag ? true : null,
+      orderby: getServerOrderBy(sort),
+    }),
+    [selectedCategory, onSaleOnly, sort]
+  );
+
+  const [usedFallbackAll, setUsedFallbackAll] = useState<boolean>(false);
+
   useEffect(() => {
     const controller = new AbortController();
-    const warm = reloadKey === 0 ? getCachedGraphQL<FeaturedQueryData>(FEATURED_CACHE_KEY) : null;
+    streamGenRef.current += 1;
+    const gen = streamGenRef.current;
+    isFetchingMoreRef.current = false;
+
+    const firstKey = `${streamKey}:start`;
+    const warm = reloadKey === 0 ? getCachedGraphQL<FeaturedBatchData>(firstKey) : null;
+
     if (warm?.products?.nodes) {
-      setAllProducts(warm.products.nodes);
-      setLoading(false);
+      setProducts(warm.products.nodes);
+      setEndCursor(warm.products.pageInfo?.endCursor ?? null);
+      setHasNextPage(Boolean(warm.products.pageInfo?.hasNextPage));
+      setInitialLoading(false);
     }
-    const hasWarm = warm !== null;
 
-    async function loadFeatured(): Promise<void> {
+    async function loadInitial(): Promise<void> {
       try {
-        if (!hasWarm) setLoading(true);
+        if (!warm) {
+          setInitialLoading(true);
+          setProducts([]);
+        }
         setError(null);
+        setUsedFallbackAll(false);
 
-        const data: FeaturedQueryData = await fetchGraphQLCached<FeaturedQueryData>({
+        let data: FeaturedBatchData = await fetchGraphQLCached<FeaturedBatchData>({
           apiUrl: STOREFRONT_GRAPHQL_ENDPOINT,
-          query: FEATURED_PRODUCTS_QUERY,
-          cacheKey: FEATURED_CACHE_KEY,
+          query: FEATURED_STREAM_QUERY,
+          variables: buildVars(null, true),
+          cacheKey: firstKey,
           signal: controller.signal,
           forceRefresh: reloadKey > 0,
         });
 
-        if (!controller.signal.aborted) {
-          const nodes = data.products?.nodes ?? [];
-          setAllProducts(nodes);
-          preloadImageBatch(
-            nodes.map((p) => p.image?.sourceUrl),
-            PAGE_SIZE
-          );
+        let nodes = data.products?.nodes ?? [];
+
+        // If store has no products explicitly marked starred yet, fallback cleanly to catalog
+        if (nodes.length === 0 && selectedCategory === "ALL" && !onSaleOnly) {
+          data = await fetchGraphQLCached<FeaturedBatchData>({
+            apiUrl: STOREFRONT_GRAPHQL_ENDPOINT,
+            query: FEATURED_STREAM_QUERY,
+            variables: buildVars(null, false),
+            cacheKey: `${firstKey}:fallback`,
+            signal: controller.signal,
+            forceRefresh: reloadKey > 0,
+          });
+          nodes = data.products?.nodes ?? [];
+          if (!controller.signal.aborted && gen === streamGenRef.current) {
+            setUsedFallbackAll(true);
+          }
         }
+
+        if (controller.signal.aborted || gen !== streamGenRef.current) return;
+
+        const pageInfo = data.products?.pageInfo;
+        setProducts(nodes);
+        setEndCursor(pageInfo?.endCursor ?? null);
+        setHasNextPage(Boolean(pageInfo?.hasNextPage));
+        preloadImageBatch(
+          nodes.map((p) => p.image?.sourceUrl),
+          12
+        );
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        if (!controller.signal.aborted && !hasWarm) {
+        if (!controller.signal.aborted && gen === streamGenRef.current && !warm) {
           setError(err instanceof Error ? err.message : "Unable to load featured products.");
         }
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted && gen === streamGenRef.current) {
+          setInitialLoading(false);
+        }
       }
     }
 
-    loadFeatured();
+    loadInitial();
     return () => controller.abort();
-  }, [reloadKey]);
+  }, [streamKey, reloadKey, buildVars, selectedCategory, onSaleOnly]);
+
+  const loadNextBatch = useCallback(async (): Promise<void> => {
+    if (
+      initialLoading ||
+      loadingMore ||
+      isFetchingMoreRef.current ||
+      !hasNextPage ||
+      !endCursor
+    ) {
+      return;
+    }
+
+    isFetchingMoreRef.current = true;
+    setLoadingMore(true);
+    const gen = streamGenRef.current;
+
+    try {
+      const nextKey = `${streamKey}:cursor:${endCursor}:${usedFallbackAll ? "fb" : "ft"}`;
+      const data: FeaturedBatchData = await fetchGraphQLCached<FeaturedBatchData>({
+        apiUrl: STOREFRONT_GRAPHQL_ENDPOINT,
+        query: FEATURED_STREAM_QUERY,
+        variables: buildVars(endCursor, !usedFallbackAll),
+        cacheKey: nextKey,
+      });
+
+      if (gen !== streamGenRef.current) return;
+
+      const incoming = data.products?.nodes ?? [];
+      const pageInfo = data.products?.pageInfo;
+
+      setProducts((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const uniqueIncoming = incoming.filter((item) => !seen.has(item.id));
+        return uniqueIncoming.length > 0 ? [...prev, ...uniqueIncoming] : prev;
+      });
+      setEndCursor(pageInfo?.endCursor ?? null);
+      setHasNextPage(Boolean(pageInfo?.hasNextPage && incoming.length > 0));
+      preloadImageBatch(
+        incoming.map((p) => p.image?.sourceUrl),
+        12
+      );
+    } catch {
+      // Allow retry on next scroll
+    } finally {
+      if (gen === streamGenRef.current) {
+        isFetchingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [initialLoading, loadingMore, hasNextPage, endCursor, streamKey, usedFallbackAll, buildVars]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadNextBatch();
+        }
+      },
+      { rootMargin: "500px 0px" }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loadNextBatch]);
 
   useEffect(() => {
     if (!toast) return;
@@ -237,53 +403,22 @@ export default function FeaturedPage(): ReactNode {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const featuredBaseList: GraphQLProduct[] = useMemo(() => {
-    const starred = allProducts.filter((p) => Boolean(p.featured));
-    return starred.length > 0 ? starred : allProducts;
-  }, [allProducts]);
-
-  const categoryTabs: string[] = useMemo(() => {
-    const names = new Set<string>();
-    for (const p of featuredBaseList) {
+  const categoryTabs: Array<{ slug: string; name: string }> = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
       for (const c of p.productCategories?.nodes ?? []) {
-        if (c.name && c.name.toLowerCase() !== "uncategorized") {
-          names.add(c.name);
+        if (c.name && c.name.toLowerCase() !== "uncategorized" && c.slug) {
+          map.set(c.slug.toLowerCase(), c.name);
         }
       }
     }
-    return ["ALL", ...Array.from(names).sort((a, b) => a.localeCompare(b))];
-  }, [featuredBaseList]);
-
-  const filteredList: GraphQLProduct[] = useMemo(() => {
-    let list = featuredBaseList.filter((p) => {
-      if (
-        selectedCategory !== "ALL" &&
-        !(p.productCategories?.nodes ?? []).some(
-          (c) => c.name.toLowerCase() === selectedCategory.toLowerCase()
-        )
-      ) {
-        return false;
-      }
-      if (onSaleOnly && getDiscountPercent(p.price, p.regularPrice) === null) {
-        return false;
-      }
-      return true;
-    });
-
-    if (sort === "price-asc") {
-      list = [...list].sort((a, b) => (parseAmount(a.price) ?? 0) - (parseAmount(b.price) ?? 0));
-    } else if (sort === "price-desc") {
-      list = [...list].sort((a, b) => (parseAmount(b.price) ?? 0) - (parseAmount(a.price) ?? 0));
-    } else if (sort === "name-asc") {
-      list = [...list].sort((a, b) => a.name.localeCompare(b.name));
-    }
-
-    return list;
-  }, [featuredBaseList, selectedCategory, onSaleOnly, sort]);
-
-  const pageCount = Math.max(1, Math.ceil(filteredList.length / PAGE_SIZE));
-  const currentPage = Math.min(page, pageCount);
-  const pageItems = filteredList.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+    return [
+      { slug: "ALL", name: "All Featured" },
+      ...Array.from(map.entries())
+        .map(([slug, name]) => ({ slug, name }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    ];
+  }, [products]);
 
   const executeAddWithId = (
     slug: string,
@@ -429,25 +564,22 @@ export default function FeaturedPage(): ReactNode {
 
       <section className="bg-white py-6 sm:py-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          {!loading && !error && categoryTabs.length > 1 && (
+          {!initialLoading && !error && categoryTabs.length > 1 && (
             <div className="mb-5 flex items-center gap-2 overflow-x-auto pb-1">
               {categoryTabs.map((cat) => {
-                const active = selectedCategory === cat;
+                const active = selectedCategory === cat.slug;
                 return (
                   <button
-                    key={cat}
+                    key={cat.slug}
                     type="button"
-                    onClick={() => {
-                      setSelectedCategory(cat);
-                      setPage(1);
-                    }}
+                    onClick={() => setSelectedCategory(cat.slug)}
                     className={`h-9 shrink-0 px-4 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                       active
                         ? "bg-[#212529] text-white"
                         : "bg-[#f8f9fa] text-[#212529] border border-[#dee2e6] hover:border-[#e91e63] hover:text-[#e91e63]"
                     }`}
                   >
-                    {cat === "ALL" ? "All Featured" : cat}
+                    {cat.name}
                   </button>
                 );
               })}
@@ -457,18 +589,17 @@ export default function FeaturedPage(): ReactNode {
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-[#e9ecef]">
             <div className="flex items-center gap-4">
               <p className="text-xs sm:text-sm text-[#6c757d]">
-                {loading
+                {initialLoading
                   ? "Loading featured selection..."
-                  : `Showing ${pageItems.length} of ${filteredList.length} featured products`}
+                  : `Showing ${products.length} featured ${
+                      products.length === 1 ? "product" : "products"
+                    }${hasNextPage ? " · Scroll for more" : ""}`}
               </p>
               <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-[#495057] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={onSaleOnly}
-                  onChange={(e) => {
-                    setOnSaleOnly(e.target.checked);
-                    setPage(1);
-                  }}
+                  onChange={(e) => setOnSaleOnly(e.target.checked)}
                   className="w-4 h-4 rounded accent-[#e91e63]"
                 />
                 <span>On sale only</span>
@@ -478,10 +609,7 @@ export default function FeaturedPage(): ReactNode {
             <select
               aria-label="Sort featured products"
               value={sort}
-              onChange={(e) => {
-                setSort(e.target.value as SortKey);
-                setPage(1);
-              }}
+              onChange={(e) => setSort(e.target.value as SortKey)}
               className="h-9 sm:h-10 px-3 border border-[#dee2e6] rounded-lg text-xs sm:text-sm bg-white text-[#212529] focus:outline-none focus:border-[#e91e63]"
             >
               <option value="default">Default sorting</option>
@@ -491,7 +619,7 @@ export default function FeaturedPage(): ReactNode {
             </select>
           </div>
 
-          {loading && (
+          {initialLoading && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5" aria-busy="true">
               {Array.from({ length: 8 }).map((_, i) => (
                 <div
@@ -502,7 +630,7 @@ export default function FeaturedPage(): ReactNode {
             </div>
           )}
 
-          {!loading && error && (
+          {!initialLoading && error && (
             <div
               role="alert"
               className="max-w-xl mx-auto text-center border border-[#e9ecef] p-6 sm:p-8 bg-[#f8f9fa] rounded-xl"
@@ -519,7 +647,7 @@ export default function FeaturedPage(): ReactNode {
             </div>
           )}
 
-          {!loading && !error && pageItems.length === 0 && (
+          {!initialLoading && !error && products.length === 0 && (
             <div className="text-center py-12 px-4 bg-[#f8f9fa] border border-[#e9ecef] rounded-xl">
               <p className="text-sm text-[#495057] font-medium">
                 No featured products match your current filter.
@@ -529,7 +657,6 @@ export default function FeaturedPage(): ReactNode {
                 onClick={() => {
                   setSelectedCategory("ALL");
                   setOnSaleOnly(false);
-                  setPage(1);
                 }}
                 className="mt-4 h-10 px-5 bg-[#e91e63] hover:bg-[#c2185b] text-white text-xs font-semibold uppercase tracking-wide rounded-lg transition-colors"
               >
@@ -538,9 +665,9 @@ export default function FeaturedPage(): ReactNode {
             </div>
           )}
 
-          {!loading && !error && pageItems.length > 0 && (
+          {!initialLoading && !error && products.length > 0 && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-              {pageItems.map((product) => {
+              {products.map((product) => {
                 const categoryName =
                   product.productCategories?.nodes?.map((n) => n.name).join(" · ") || "Featured";
                 const discount = getDiscountPercent(product.price, product.regularPrice);
@@ -665,31 +792,24 @@ export default function FeaturedPage(): ReactNode {
             </div>
           )}
 
-          {pageCount > 1 && (
-            <nav aria-label="Pagination" className="mt-8 flex justify-center items-center gap-2 flex-wrap">
-              {Array.from({ length: pageCount }).map((_, i) => {
-                const n = i + 1;
-                const active = n === currentPage;
-                return (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => {
-                      setPage(n);
-                      window.scrollTo({ top: 0, behavior: "smooth" });
-                    }}
-                    aria-current={active ? "page" : undefined}
-                    className={`w-9 h-9 sm:w-10 sm:h-10 text-xs sm:text-sm font-semibold rounded-lg border transition-colors ${
-                      active
-                        ? "bg-[#e91e63] border-[#e91e63] text-white"
-                        : "bg-white border-[#dee2e6] text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63]"
-                    }`}
-                  >
-                    {n}
-                  </button>
-                );
-              })}
-            </nav>
+          {/* Smooth Infinite Scroll Trigger */}
+          {!initialLoading && !error && (
+            <div ref={sentinelRef} className="mt-8 flex flex-col items-center justify-center">
+              {loadingMore && (
+                <p className="py-3 text-xs font-medium text-[#6c757d]">
+                  Loading more featured products...
+                </p>
+              )}
+              {!loadingMore && hasNextPage && (
+                <button
+                  type="button"
+                  onClick={() => void loadNextBatch()}
+                  className="h-10 px-6 rounded-lg border border-[#dee2e6] bg-white hover:border-[#e91e63] text-xs font-semibold uppercase tracking-wider text-[#212529] hover:text-[#e91e63] transition-colors"
+                >
+                  Load more featured
+                </button>
+              )}
+            </div>
           )}
         </div>
       </section>
