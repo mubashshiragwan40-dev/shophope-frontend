@@ -15,12 +15,14 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { EXPRESS_BUY_NOW_KEY } from "@/app/product/[slug]/product-client";
+import { preloadImageBatch } from "@/lib/storefront-cache";
 import {
-  STOREFRONT_GRAPHQL_ENDPOINT,
-  fetchGraphQLCached,
-  getCachedGraphQL,
-  preloadImageBatch,
-} from "@/lib/storefront-cache";
+  fetchStorefrontCategories,
+  fetchStorefrontProductsBatch,
+  type StorefrontCategoryRef,
+  type StorefrontProduct,
+  type StorefrontSortKey,
+} from "@/lib/supabase-storefront";
 import { SHOP_OPEN_FILTERS_EVENT } from "@/components/site-header";
 import ProtectedProductImage from "@/components/protected-product-image";
 import QuickSelectModal, {
@@ -28,50 +30,6 @@ import QuickSelectModal, {
   type QuickSelectProduct,
   type QuickSelectVariation,
 } from "@/components/quick-select-modal";
-
-/* ============================================================
-   TYPES
-   ============================================================ */
-interface GraphQLCategory {
-  databaseId: number;
-  name: string;
-  slug: string;
-  count?: number | null;
-  parentDatabaseId: number | null;
-}
-
-interface GraphQLAttribute {
-  name: string;
-  options: string[];
-}
-
-interface GraphQLProduct extends QuickSelectProduct {
-  featured?: boolean | null;
-  stockStatus?: string | null;
-  productCategories: { nodes: GraphQLCategory[] } | null;
-  productTags?: { nodes: Array<{ name: string; slug: string }> } | null;
-  attributes?: {
-    nodes: GraphQLAttribute[];
-  } | null;
-}
-
-interface GraphQLPageInfo {
-  hasNextPage: boolean;
-  endCursor: string | null;
-}
-
-interface ShopCategoriesData {
-  productCategories?: {
-    nodes: GraphQLCategory[];
-  };
-}
-
-interface ShopProductsBatchData {
-  products?: {
-    pageInfo?: GraphQLPageInfo;
-    nodes: GraphQLProduct[];
-  };
-}
 
 interface CategoryNode {
   id: number;
@@ -101,126 +59,10 @@ interface ActiveChip {
   onRemove: () => void;
 }
 
-type SortKey = "default" | "price-asc" | "price-desc" | "name-asc";
-
-/* ============================================================
-   CONSTANTS
-   ============================================================ */
-const API_URL: string = STOREFRONT_GRAPHQL_ENDPOINT;
 const BATCH_SIZE: number = 24;
 const PARENT_VISIBLE_COUNT: number = 10;
 
-const CATEGORIES_QUERY: string = `
-  query GetShopCategories {
-    productCategories(first: 100, where: { hideEmpty: true }) {
-      nodes {
-        databaseId
-        name
-        slug
-        count
-        parentDatabaseId
-      }
-    }
-  }
-`;
-
-const PRODUCTS_INFINITE_QUERY: string = `
-  query GetShopProductsStream(
-    $first: Int!
-    $after: String
-    $search: String
-    $category: String
-    $tag: String
-    $onSale: Boolean
-    $featured: Boolean
-    $orderby: [ProductsOrderbyInput]
-  ) {
-    products(
-      first: $first
-      after: $after
-      where: {
-        search: $search
-        category: $category
-        tag: $tag
-        onSale: $onSale
-        featured: $featured
-        orderby: $orderby
-      }
-    ) {
-      pageInfo {
-        hasNextPage
-        endCursor
-      }
-      nodes {
-        id
-        databaseId
-        name
-        slug
-        featured
-        ... on InventoriedProduct {
-          stockStatus
-        }
-        ... on SimpleProduct {
-          price
-          regularPrice
-        }
-        ... on VariableProduct {
-          price
-          regularPrice
-          variations(first: 25) {
-            nodes {
-              id
-              databaseId
-              price
-              ... on InventoriedProduct {
-                stockStatus
-              }
-              ... on ProductVariation {
-                purchasable
-              }
-              image {
-                sourceUrl
-              }
-              attributes {
-                nodes {
-                  name
-                  value
-                }
-              }
-            }
-          }
-        }
-        ... on ProductWithAttributes {
-          attributes {
-            nodes {
-              name
-              options
-            }
-          }
-        }
-        image {
-          sourceUrl
-        }
-        productCategories {
-          nodes {
-            databaseId
-            name
-            slug
-            parentDatabaseId
-          }
-        }
-        productTags {
-          nodes {
-            name
-            slug
-          }
-        }
-      }
-    }
-  }
-`;
-
-const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
+const SORT_OPTIONS: Array<{ value: StorefrontSortKey; label: string }> = [
   { value: "default", label: "Default sorting (Latest)" },
   { value: "name-asc", label: "Name: A to Z" },
   { value: "price-asc", label: "Price: Low to High" },
@@ -236,25 +78,16 @@ const EMPTY_FILTERS: FilterState = {
   sizes: [],
 };
 
-/* ============================================================
-   HELPERS
-   ============================================================ */
-function htmlToText(html: string): string {
-  if (typeof window === "undefined") return html.replace(/<[^>]*>/g, "");
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  return doc.body.textContent ?? "";
-}
-
 function parseAmount(html: string | null | undefined): number | null {
   if (!html) return null;
-  const match = htmlToText(html).match(/\d+(?:[.,]\d+)?/);
+  const match = html.replace(/<[^>]*>/g, "").match(/\d+(?:[.,]\d+)?/);
   if (!match) return null;
   const value = parseFloat(match[0].replace(",", "."));
   return Number.isFinite(value) ? value : null;
 }
 
 function getDiscountPercent(
-  price: string | null | undefined,
+  price: string | null,
   regularPrice: string | null | undefined
 ): number | null {
   const current = parseAmount(price);
@@ -263,7 +96,7 @@ function getDiscountPercent(
   return Math.round(((regular - current) / regular) * 100);
 }
 
-function hasProductVariations(product: GraphQLProduct): boolean {
+function hasProductVariations(product: StorefrontProduct): boolean {
   return (product.variations?.nodes?.length ?? 0) > 0;
 }
 
@@ -286,11 +119,7 @@ function formatCartVariationName(
 
   const escaped = cleanProduct.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const stripped = rawVar.replace(new RegExp(`^${escaped}\\s*[-–—|:]\\s*`, "i"), "").trim();
-
-  if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) {
-    return cleanProduct;
-  }
-
+  if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) return cleanProduct;
   return `${cleanProduct} — ${stripped}`;
 }
 
@@ -313,15 +142,15 @@ function countActiveFilters(filters: FilterState): number {
   return count;
 }
 
-function buildServerCategoryTree(rawCategories: GraphQLCategory[]): CategoryNode[] {
-  const byId = new Map<number, GraphQLCategory>();
+function buildCategoryTree(rawCategories: StorefrontCategoryRef[]): CategoryNode[] {
+  const byId = new Map<number, StorefrontCategoryRef>();
   for (const cat of rawCategories) {
     if (!cat.name || cat.name.toLowerCase() === "uncategorized") continue;
     byId.set(cat.databaseId, cat);
   }
 
-  const childrenByParent = new Map<number, GraphQLCategory[]>();
-  const roots: GraphQLCategory[] = [];
+  const childrenByParent = new Map<number, StorefrontCategoryRef[]>();
+  const roots: StorefrontCategoryRef[] = [];
 
   byId.forEach((cat) => {
     const parentId = cat.parentDatabaseId;
@@ -334,7 +163,7 @@ function buildServerCategoryTree(rawCategories: GraphQLCategory[]): CategoryNode
     }
   });
 
-  const toNode = (cat: GraphQLCategory): CategoryNode => ({
+  const toNode = (cat: StorefrontCategoryRef): CategoryNode => ({
     id: cat.databaseId,
     name: cat.name,
     slug: cat.slug.toLowerCase(),
@@ -369,7 +198,7 @@ function isSizeAttributeName(name: string): boolean {
 }
 
 function extractAttributeOptions(
-  products: GraphQLProduct[],
+  products: StorefrontProduct[],
   matcher: (attrName: string) => boolean
 ): string[] {
   const set = new Set<string>();
@@ -386,7 +215,7 @@ function extractAttributeOptions(
 }
 
 function productMatchesAttributeGroup(
-  product: GraphQLProduct,
+  product: StorefrontProduct,
   selectedValues: string[],
   matcher: (attrName: string) => boolean
 ): boolean {
@@ -397,26 +226,9 @@ function productMatchesAttributeGroup(
     .map((opt) => opt.toLowerCase().trim());
 
   if (groupOptions.length === 0) return false;
-
   return selectedValues.some((val) => groupOptions.includes(val.toLowerCase().trim()));
 }
 
-function getServerOrderBy(sort: SortKey): Array<{ field: string; order: string }> | null {
-  switch (sort) {
-    case "price-asc":
-      return [{ field: "PRICE", order: "ASC" }];
-    case "price-desc":
-      return [{ field: "PRICE", order: "DESC" }];
-    case "name-asc":
-      return [{ field: "TITLE", order: "ASC" }];
-    default:
-      return null;
-  }
-}
-
-/* ============================================================
-   ICONS
-   ============================================================ */
 function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -451,9 +263,6 @@ function UpArrowIcon(): ReactNode {
   );
 }
 
-/* ============================================================
-   LAYOUT COMPONENTS
-   ============================================================ */
 function PageBanner({ title }: { title: string }): ReactNode {
   return (
     <section className="bg-[#f8f9fa] border-b border-[#e9ecef]">
@@ -768,15 +577,12 @@ function MobileFilterSheet({
 
   useEffect(() => {
     if (!open) return;
-
     const previousOverflow: string = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
-
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", onKeyDown);
@@ -813,7 +619,7 @@ function MobileFilterSheet({
             type="button"
             onClick={onClose}
             aria-label="Close filters"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#212529] hover:text-[#e91e63] transition-colors"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#212529] hover:text-[#e91e63]"
           >
             <CloseIcon />
           </button>
@@ -835,7 +641,7 @@ function MobileFilterSheet({
             type="button"
             onClick={() => setDraft(EMPTY_FILTERS)}
             disabled={draftCount === 0}
-            className="h-11 px-4 border border-[#dee2e6] rounded-lg text-xs font-semibold uppercase text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63] disabled:opacity-40 transition-colors"
+            className="h-11 px-4 border border-[#dee2e6] rounded-lg text-xs font-semibold uppercase text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63] disabled:opacity-40"
           >
             Clear
           </button>
@@ -855,15 +661,12 @@ function MobileFilterSheet({
   );
 }
 
-/* ============================================================
-   SHOP PRODUCT CARD
-   ============================================================ */
 interface ShopProductCardProps {
-  product: GraphQLProduct;
+  product: StorefrontProduct;
   isWishlisted: boolean;
-  onToggleWishlist: (product: GraphQLProduct) => void;
-  onAdd: (product: GraphQLProduct) => void;
-  onBuyNow: (product: GraphQLProduct) => void;
+  onToggleWishlist: (product: StorefrontProduct) => void;
+  onAdd: (product: StorefrontProduct) => void;
+  onBuyNow: (product: StorefrontProduct) => void;
 }
 
 function ShopProductCard({
@@ -876,7 +679,7 @@ function ShopProductCard({
   const categoryName: string =
     product.productCategories?.nodes?.map((n) => n.name).join(" · ") || "Featured";
   const discount: number | null = getDiscountPercent(product.price, product.regularPrice);
-  const priceNum: number | null = parseAmount(product.price);
+  const priceNum: number | null = product.effectivePriceNum ?? parseAmount(product.price);
   const regularNum: number | null = parseAmount(product.regularPrice);
   const isOutOfStock: boolean = product.stockStatus === "OUT_OF_STOCK";
   const productHref: string = `/product/${product.slug}`;
@@ -937,15 +740,13 @@ function ShopProductCard({
           {product.name}
         </Link>
 
-        {product.stockStatus && (
-          <p
-            className={`text-[11px] font-medium ${
-              isOutOfStock ? "text-[#dc3545]" : "text-[#198754]"
-            }`}
-          >
-            {isOutOfStock ? "Out of stock" : "In stock"}
-          </p>
-        )}
+        <p
+          className={`text-[11px] font-medium ${
+            isOutOfStock ? "text-[#dc3545]" : "text-[#198754]"
+          }`}
+        >
+          {isOutOfStock ? "Out of stock" : "In stock"}
+        </p>
 
         <div className="mt-auto pt-2.5 flex flex-col gap-2">
           <div className="flex flex-wrap items-baseline gap-1.5">
@@ -994,9 +795,6 @@ function ShopProductCard({
   );
 }
 
-/* ============================================================
-   SHOP CONTENT (TRUE CURSOR-BASED INFINITE SCROLL)
-   ============================================================ */
 function ShopContent(): ReactNode {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -1008,9 +806,9 @@ function ShopContent(): ReactNode {
 
   const [reloadKey, setReloadKey] = useState<number>(0);
 
-  const [rawCategories, setRawCategories] = useState<GraphQLCategory[]>([]);
-  const [products, setProducts] = useState<GraphQLProduct[]>([]);
-  const [endCursor, setEndCursor] = useState<string | null>(null);
+  const [rawCategories, setRawCategories] = useState<StorefrontCategoryRef[]>([]);
+  const [products, setProducts] = useState<StorefrontProduct[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [hasNextPage, setHasNextPage] = useState<boolean>(false);
 
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
@@ -1025,10 +823,10 @@ function ShopContent(): ReactNode {
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
   const [showScrollTop, setShowScrollTop] = useState<boolean>(false);
 
-  const [quickSelectProduct, setQuickSelectProduct] = useState<GraphQLProduct | null>(null);
+  const [quickSelectProduct, setQuickSelectProduct] = useState<StorefrontProduct | null>(null);
   const [quickSelectAction, setQuickSelectAction] = useState<QuickSelectAction | null>(null);
 
-  const [sort, setSort] = useState<SortKey>("default");
+  const [sort, setSort] = useState<StorefrontSortKey>("default");
   const [filters, setFilters] = useState<FilterState>(() => ({
     ...EMPTY_FILTERS,
     categorySlug: categorySlugParam || null,
@@ -1040,7 +838,6 @@ function ShopContent(): ReactNode {
   const isFetchingMoreRef = useRef<boolean>(false);
   const streamGenerationRef = useRef<number>(0);
 
-  // Sync URL params when navigating directly
   const [prevUrlSig, setPrevUrlSig] = useState<string>(
     `${searchTerm}|${categorySlugParam}|${featuredParam}`
   );
@@ -1079,127 +876,110 @@ function ShopContent(): ReactNode {
     };
   }, []);
 
-  // Load full server category tree once
   useEffect(() => {
-    const controller = new AbortController();
-    const catCacheKey = "shop:categories:tree:v1";
-    const warm = getCachedGraphQL<ShopCategoriesData>(catCacheKey);
-    if (warm?.productCategories?.nodes) {
-      setRawCategories(warm.productCategories.nodes);
-    }
-
-    fetchGraphQLCached<ShopCategoriesData>({
-      apiUrl: API_URL,
-      query: CATEGORIES_QUERY,
-      cacheKey: catCacheKey,
-      signal: controller.signal,
-    })
-      .then((data) => {
-        if (!controller.signal.aborted && data.productCategories?.nodes) {
-          setRawCategories(data.productCategories.nodes);
-        }
+    let active = true;
+    fetchStorefrontCategories()
+      .then((cats) => {
+        if (active) setRawCategories(cats);
       })
-      .catch(() => {
-        // Fallback: categories can still derive from loaded products
-      });
-
-    return () => controller.abort();
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Build server query variables for current stream
-  const buildQueryVars = useCallback(
-    (afterCursor: string | null): Record<string, unknown> => ({
-      first: BATCH_SIZE,
-      after: afterCursor,
-      search: isSearching ? searchTerm : null,
-      category: filters.categorySlug || null,
-      tag: tagSlugParam || null,
-      onSale: filters.onSale ? true : null,
-      featured: filters.featuredOnly ? true : null,
-      orderby: getServerOrderBy(sort),
-    }),
-    [isSearching, searchTerm, filters.categorySlug, tagSlugParam, filters.onSale, filters.featuredOnly, sort]
-  );
+  const parsedMinPrice = filters.price.min === "" ? null : Number(filters.price.min);
+  const parsedMaxPrice = filters.price.max === "" ? null : Number(filters.price.max);
 
-  const streamKey: string = useMemo(
+  const streamSignature = useMemo(
     () =>
-      `shop:stream:v1:${searchTerm.toLowerCase()}|${filters.categorySlug ?? "all"}|${
+      `${searchTerm.toLowerCase()}|${filters.categorySlug ?? "all"}|${
         tagSlugParam || "notag"
-      }|${filters.onSale ? "sale" : "any"}|${filters.featuredOnly ? "feat" : "any"}|${sort}`,
-    [searchTerm, filters.categorySlug, tagSlugParam, filters.onSale, filters.featuredOnly, sort]
+      }|${filters.onSale ? "sale" : "any"}|${filters.featuredOnly ? "feat" : "any"}|${
+        parsedMinPrice ?? ""
+      }|${parsedMaxPrice ?? ""}|${sort}`,
+    [
+      searchTerm,
+      filters.categorySlug,
+      tagSlugParam,
+      filters.onSale,
+      filters.featuredOnly,
+      parsedMinPrice,
+      parsedMaxPrice,
+      sort,
+    ]
   );
 
-  // Initial batch load when query/filter/sort changes
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
     streamGenerationRef.current += 1;
     const gen = streamGenerationRef.current;
     isFetchingMoreRef.current = false;
 
-    const firstBatchCacheKey = `${streamKey}:cursor:start`;
-    const warm = reloadKey === 0 ? getCachedGraphQL<ShopProductsBatchData>(firstBatchCacheKey) : null;
-
-    if (warm?.products?.nodes) {
-      setProducts(warm.products.nodes);
-      setEndCursor(warm.products.pageInfo?.endCursor ?? null);
-      setHasNextPage(Boolean(warm.products.pageInfo?.hasNextPage));
-      setInitialLoading(false);
-    }
-
-    async function loadInitialBatch(): Promise<void> {
+    async function loadInitial(): Promise<void> {
       try {
-        if (!warm) {
-          setInitialLoading(true);
-          setProducts([]);
-        }
+        setInitialLoading(true);
+        setProducts([]);
         setError(null);
         setLoadMoreError(null);
 
-        const data: ShopProductsBatchData = await fetchGraphQLCached<ShopProductsBatchData>({
-          apiUrl: API_URL,
-          query: PRODUCTS_INFINITE_QUERY,
-          variables: buildQueryVars(null),
-          cacheKey: firstBatchCacheKey,
-          signal: controller.signal,
-          forceRefresh: reloadKey > 0,
+        const batch = await fetchStorefrontProductsBatch({
+          limit: BATCH_SIZE,
+          offset: 0,
+          search: isSearching ? searchTerm : null,
+          categorySlug: filters.categorySlug,
+          tag: tagSlugParam || null,
+          onSaleOnly: filters.onSale,
+          featuredOnly: filters.featuredOnly,
+          minPrice: parsedMinPrice !== null && Number.isFinite(parsedMinPrice) ? parsedMinPrice : null,
+          maxPrice: parsedMaxPrice !== null && Number.isFinite(parsedMaxPrice) ? parsedMaxPrice : null,
+          sort,
         });
 
-        if (controller.signal.aborted || gen !== streamGenerationRef.current) return;
+        if (!active || gen !== streamGenerationRef.current) return;
 
-        const nodes = data.products?.nodes ?? [];
-        const pageInfo = data.products?.pageInfo;
-
-        setProducts(nodes);
-        setEndCursor(pageInfo?.endCursor ?? null);
-        setHasNextPage(Boolean(pageInfo?.hasNextPage));
+        setProducts(batch.products);
+        setHasNextPage(batch.hasNextPage);
+        setNextOffset(batch.nextOffset);
         preloadImageBatch(
-          nodes.map((p) => p.image?.sourceUrl),
+          batch.products.map((p) => p.image?.sourceUrl),
           12
         );
       } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (!controller.signal.aborted && gen === streamGenerationRef.current && !warm) {
-          setError(err instanceof Error ? err.message : "Unable to load products.");
-        }
+        if (!active || gen !== streamGenerationRef.current) return;
+        setError(err instanceof Error ? err.message : "Unable to load products.");
       } finally {
-        if (!controller.signal.aborted && gen === streamGenerationRef.current) {
+        if (active && gen === streamGenerationRef.current) {
           setInitialLoading(false);
         }
       }
     }
 
-    loadInitialBatch();
-    return () => controller.abort();
-  }, [streamKey, reloadKey, buildQueryVars]);
+    void loadInitial();
+    return () => {
+      active = false;
+    };
+  }, [
+    streamSignature,
+    reloadKey,
+    isSearching,
+    searchTerm,
+    filters.categorySlug,
+    tagSlugParam,
+    filters.onSale,
+    filters.featuredOnly,
+    parsedMinPrice,
+    parsedMaxPrice,
+    sort,
+  ]);
 
-  // Load next batch smoothly on scroll (appends below without resetting scroll position)
   const loadNextBatch = useCallback(async (): Promise<void> => {
     if (
       initialLoading ||
       loadingMore ||
       isFetchingMoreRef.current ||
       !hasNextPage ||
-      !endCursor
+      nextOffset === null
     ) {
       return;
     }
@@ -1210,28 +990,30 @@ function ShopContent(): ReactNode {
     const gen = streamGenerationRef.current;
 
     try {
-      const nextCacheKey = `${streamKey}:cursor:${endCursor}`;
-      const data: ShopProductsBatchData = await fetchGraphQLCached<ShopProductsBatchData>({
-        apiUrl: API_URL,
-        query: PRODUCTS_INFINITE_QUERY,
-        variables: buildQueryVars(endCursor),
-        cacheKey: nextCacheKey,
+      const batch = await fetchStorefrontProductsBatch({
+        limit: BATCH_SIZE,
+        offset: nextOffset,
+        search: isSearching ? searchTerm : null,
+        categorySlug: filters.categorySlug,
+        tag: tagSlugParam || null,
+        onSaleOnly: filters.onSale,
+        featuredOnly: filters.featuredOnly,
+        minPrice: parsedMinPrice !== null && Number.isFinite(parsedMinPrice) ? parsedMinPrice : null,
+        maxPrice: parsedMaxPrice !== null && Number.isFinite(parsedMaxPrice) ? parsedMaxPrice : null,
+        sort,
       });
 
       if (gen !== streamGenerationRef.current) return;
 
-      const incoming = data.products?.nodes ?? [];
-      const pageInfo = data.products?.pageInfo;
-
       setProducts((prev) => {
-        const seen = new Set(prev.map((item) => item.id));
-        const uniqueIncoming = incoming.filter((item) => !seen.has(item.id));
+        const seen = new Set(prev.map((p) => p.id));
+        const uniqueIncoming = batch.products.filter((p) => !seen.has(p.id));
         return uniqueIncoming.length > 0 ? [...prev, ...uniqueIncoming] : prev;
       });
-      setEndCursor(pageInfo?.endCursor ?? null);
-      setHasNextPage(Boolean(pageInfo?.hasNextPage && incoming.length > 0));
+      setHasNextPage(batch.hasNextPage);
+      setNextOffset(batch.nextOffset);
       preloadImageBatch(
-        incoming.map((p) => p.image?.sourceUrl),
+        batch.products.map((p) => p.image?.sourceUrl),
         12
       );
     } catch (err: unknown) {
@@ -1246,9 +1028,22 @@ function ShopContent(): ReactNode {
         setLoadingMore(false);
       }
     }
-  }, [initialLoading, loadingMore, hasNextPage, endCursor, streamKey, buildQueryVars]);
+  }, [
+    initialLoading,
+    loadingMore,
+    hasNextPage,
+    nextOffset,
+    isSearching,
+    searchTerm,
+    filters.categorySlug,
+    tagSlugParam,
+    filters.onSale,
+    filters.featuredOnly,
+    parsedMinPrice,
+    parsedMaxPrice,
+    sort,
+  ]);
 
-  // IntersectionObserver triggers next batch 500px before reaching the bottom
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!sentinel || typeof IntersectionObserver === "undefined") return;
@@ -1273,16 +1068,14 @@ function ShopContent(): ReactNode {
   }, [toast]);
 
   const categoryTree: CategoryNode[] = useMemo(() => {
-    if (rawCategories.length > 0) {
-      return buildServerCategoryTree(rawCategories);
-    }
-    const derived = new Map<number, GraphQLCategory>();
+    if (rawCategories.length > 0) return buildCategoryTree(rawCategories);
+    const derived = new Map<number, StorefrontCategoryRef>();
     for (const p of products) {
       for (const c of p.productCategories?.nodes ?? []) {
         derived.set(c.databaseId, c);
       }
     }
-    return buildServerCategoryTree(Array.from(derived.values()));
+    return buildCategoryTree(Array.from(derived.values()));
   }, [rawCategories, products]);
 
   const availableColors: string[] = useMemo(
@@ -1294,20 +1087,14 @@ function ShopContent(): ReactNode {
     [products]
   );
 
-  // Client-side refinement for min/max KD price & attribute chips on streamed items
-  const visibleProducts: GraphQLProduct[] = useMemo(() => {
-    const min: number | null = filters.price.min === "" ? null : Number(filters.price.min);
-    const max: number | null = filters.price.max === "" ? null : Number(filters.price.max);
-
-    return products.filter((p) => {
-      const amount = parseAmount(p.price);
-      if (min !== null && (amount === null || amount < min)) return false;
-      if (max !== null && (amount === null || amount > max)) return false;
-      if (!productMatchesAttributeGroup(p, filters.colors, isColorAttributeName)) return false;
-      if (!productMatchesAttributeGroup(p, filters.sizes, isSizeAttributeName)) return false;
-      return true;
-    });
-  }, [products, filters.price, filters.colors, filters.sizes]);
+  const visibleProducts: StorefrontProduct[] = useMemo(() => {
+    if (filters.colors.length === 0 && filters.sizes.length === 0) return products;
+    return products.filter(
+      (p) =>
+        productMatchesAttributeGroup(p, filters.colors, isColorAttributeName) &&
+        productMatchesAttributeGroup(p, filters.sizes, isSizeAttributeName)
+    );
+  }, [products, filters.colors, filters.sizes]);
 
   const activeChips: ActiveChip[] = useMemo(() => {
     const chips: ActiveChip[] = [];
@@ -1408,13 +1195,7 @@ function ShopContent(): ReactNode {
     image: string | null,
     unitPrice: number
   ): void => {
-    addToCart({
-      id: itemId,
-      slug,
-      name: itemName,
-      image,
-      price: unitPrice,
-    });
+    addToCart({ id: itemId, slug, name: itemName, image, price: unitPrice });
     setToast(`Added: ${itemName}`);
   };
 
@@ -1447,7 +1228,7 @@ function ShopContent(): ReactNode {
     router.push("/checkout?mode=buy_now");
   };
 
-  const handleAddToCart = (product: GraphQLProduct): void => {
+  const handleAddToCart = (product: StorefrontProduct): void => {
     if (hasProductVariations(product)) {
       setQuickSelectProduct(product);
       setQuickSelectAction("cart");
@@ -1458,17 +1239,17 @@ function ShopContent(): ReactNode {
       String(product.databaseId),
       product.name,
       product.image?.sourceUrl ?? null,
-      parseAmount(product.price) ?? 0
+      product.effectivePriceNum ?? parseAmount(product.price) ?? 0
     );
   };
 
-  const handleBuyNow = (product: GraphQLProduct): void => {
+  const handleBuyNow = (product: StorefrontProduct): void => {
     if (hasProductVariations(product)) {
       setQuickSelectProduct(product);
       setQuickSelectAction("buy_now");
       return;
     }
-    const price = parseAmount(product.price);
+    const price = product.effectivePriceNum ?? parseAmount(product.price);
     if (price === null) return;
     executeBuyNowWithId(
       product.slug,
@@ -1508,13 +1289,13 @@ function ShopContent(): ReactNode {
     }
   };
 
-  const handleToggleWishlist = (product: GraphQLProduct): void => {
+  const handleToggleWishlist = (product: StorefrontProduct): void => {
     const added: boolean = toggleWishlist({
       id: product.id,
       slug: product.slug,
       name: product.name,
       image: product.image?.sourceUrl ?? null,
-      price: parseAmount(product.price) ?? 0,
+      price: product.effectivePriceNum ?? parseAmount(product.price) ?? 0,
     });
     setToast(added ? "Added to wishlist" : "Removed from wishlist");
   };
@@ -1559,7 +1340,7 @@ function ShopContent(): ReactNode {
                   </p>
                   <Link
                     href="/shop"
-                    className="text-xs font-semibold uppercase tracking-wide text-[#e91e63] hover:text-[#c2185b] transition-colors"
+                    className="text-xs font-semibold uppercase tracking-wide text-[#e91e63] hover:text-[#c2185b]"
                   >
                     Clear search
                   </Link>
@@ -1603,7 +1384,7 @@ function ShopContent(): ReactNode {
                 <select
                   aria-label="Sort products"
                   value={sort}
-                  onChange={(e) => setSort(e.target.value as SortKey)}
+                  onChange={(e) => setSort(e.target.value as StorefrontSortKey)}
                   className="h-9 sm:h-10 px-2.5 sm:px-3 border border-[#dee2e6] rounded-lg text-xs sm:text-sm bg-white text-[#212529] focus:outline-none focus:border-[#e91e63]"
                 >
                   {SORT_OPTIONS.map((opt) => (
@@ -1632,7 +1413,7 @@ function ShopContent(): ReactNode {
                   <button
                     type="button"
                     onClick={handleClearAll}
-                    className="h-8 px-2.5 text-xs font-semibold text-[#e91e63] hover:text-[#c2185b] transition-colors"
+                    className="h-8 px-2.5 text-xs font-semibold text-[#e91e63] hover:text-[#c2185b]"
                   >
                     Clear all
                   </button>
@@ -1697,7 +1478,6 @@ function ShopContent(): ReactNode {
                 </div>
               )}
 
-              {/* Smooth Infinite Scroll Sentinel & Status Footer (No Page Numbers) */}
               {!initialLoading && !error && (
                 <div ref={sentinelRef} className="mt-8 sm:mt-10 flex flex-col items-center justify-center">
                   {loadingMore && (

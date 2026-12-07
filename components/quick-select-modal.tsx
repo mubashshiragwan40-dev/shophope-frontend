@@ -118,7 +118,6 @@ export default function QuickSelectModal({
     [product]
   );
 
-  // Preload all available variation thumbnails as soon as the modal opens
   useEffect(() => {
     if (!product || !action || typeof window === "undefined") return;
     const urls = new Set<string>();
@@ -245,7 +244,6 @@ export default function QuickSelectModal({
     );
   }, [availableVariations, attributeGroups, selectedAttrs]);
 
-  // Prefer variation with a distinct image when selecting color/attributes
   const previewVariation: QuickSelectVariation | null = useMemo(() => {
     if (matchedVariation?.image?.sourceUrl) return matchedVariation;
     const activeEntries = Object.entries(selectedAttrs).filter(([, val]) => Boolean(val));
@@ -318,7 +316,7 @@ export default function QuickSelectModal({
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-90 flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Select options for ${product.name}`}

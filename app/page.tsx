@@ -7,41 +7,17 @@ import { useRouter } from "next/navigation";
 import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import { EXPRESS_BUY_NOW_KEY } from "@/app/product/[slug]/product-client";
+import { preloadImageBatch } from "@/lib/storefront-cache";
 import {
-  STOREFRONT_GRAPHQL_ENDPOINT,
-  fetchGraphQLCached,
-  getCachedGraphQL,
-  preloadImageBatch,
-} from "@/lib/storefront-cache";
+  fetchStorefrontProductsBatch,
+  type StorefrontProduct,
+} from "@/lib/supabase-storefront";
 import ProtectedProductImage from "@/components/protected-product-image";
 import QuickSelectModal, {
   type QuickSelectAction,
   type QuickSelectProduct,
   type QuickSelectVariation,
 } from "@/components/quick-select-modal";
-
-/* ============================================================
-   TYPES
-   ============================================================ */
-interface GraphQLCategory {
-  id?: string;
-  databaseId?: number;
-  name: string;
-  slug?: string;
-  parentDatabaseId?: number | null;
-}
-
-interface GraphQLProduct extends QuickSelectProduct {
-  featured?: boolean | null;
-  stockStatus?: string | null;
-  productCategories: { nodes: GraphQLCategory[] } | null;
-}
-
-interface HomeProductsData {
-  products?: {
-    nodes: GraphQLProduct[];
-  };
-}
 
 interface HeroSlide {
   id: number;
@@ -85,72 +61,6 @@ interface CategorySummary {
   sampleImage: string | null;
 }
 
-/* ============================================================
-   CONSTANTS
-   ============================================================ */
-const API_URL: string = STOREFRONT_GRAPHQL_ENDPOINT;
-
-const HOME_CACHE_KEY: string = "home:products:v3:60";
-
-const PRODUCTS_QUERY: string = `
-  query GetHomeProducts {
-    products(first: 60) {
-      nodes {
-        id
-        databaseId
-        name
-        slug
-        featured
-        ... on InventoriedProduct {
-          stockStatus
-        }
-        ... on SimpleProduct {
-          price
-          regularPrice
-        }
-        ... on VariableProduct {
-          price
-          regularPrice
-          variations(first: 25) {
-            nodes {
-              id
-              databaseId
-              price
-              ... on InventoriedProduct {
-                stockStatus
-              }
-              ... on ProductVariation {
-                purchasable
-              }
-              image {
-                sourceUrl
-              }
-              attributes {
-                nodes {
-                  name
-                  value
-                }
-              }
-            }
-          }
-        }
-        image {
-          sourceUrl
-        }
-        productCategories {
-          nodes {
-            id
-            databaseId
-            name
-            slug
-            parentDatabaseId
-          }
-        }
-      }
-    }
-  }
-`;
-
 const HERO_SLIDES: HeroSlide[] = [
   {
     id: 1,
@@ -183,7 +93,7 @@ const HOT_CARDS: HotCard[] = [
     id: 1,
     eyebrow: "Hot list",
     title: ["Summer", "Men's Wear"],
-    path: "/category/mens-wear",
+    path: "/shop?category=mens-wear",
     src: "/fashion-flat-baner-1.jpg",
     bg: "#f8f9fa",
   },
@@ -191,7 +101,7 @@ const HOT_CARDS: HotCard[] = [
     id: 2,
     eyebrow: "Category",
     title: ["Special", "Footwear"],
-    path: "/category/special-shoes",
+    path: "/shop?category=special-shoes",
     src: "/fashion-flat-baner-2.jpg",
     bg: "#f8f9fa",
   },
@@ -199,7 +109,7 @@ const HOT_CARDS: HotCard[] = [
     id: 3,
     eyebrow: "Women's",
     title: ["Bags &", "Handbags"],
-    path: "/category/bags-handbags",
+    path: "/shop?category=bags-handbags",
     src: "/fashion-flat-baner-3.jpg",
     bg: "#f8f9fa",
   },
@@ -207,7 +117,7 @@ const HOT_CARDS: HotCard[] = [
     id: 4,
     eyebrow: "Seasonal",
     title: ["Women's", "Mid-Season"],
-    path: "/category/womens-wear",
+    path: "/shop?category=womens-wear",
     src: "/fashion-flat-baner-4.jpg",
     bg: "#f8f9fa",
   },
@@ -217,7 +127,7 @@ const PROMO_TILES: PromoTile[] = [
   {
     id: 1,
     title: "Essential Comfort, Everyday Style",
-    path: "/category/lingerie-sleepwear",
+    path: "/shop?category=lingerie-sleepwear",
     src: "/baneney-d7.png",
     width: 900,
     height: 655,
@@ -225,7 +135,7 @@ const PROMO_TILES: PromoTile[] = [
   {
     id: 2,
     title: "Glow Like Never Before",
-    path: "/category/beauty",
+    path: "/shop?category=beauty",
     src: "/banner-7474.png",
     width: 900,
     height: 655,
@@ -233,7 +143,7 @@ const PROMO_TILES: PromoTile[] = [
   {
     id: 3,
     title: "Unveil Your Style — Women's Handbag Collection",
-    path: "/category/bags-handbags",
+    path: "/shop?category=bags-handbags",
     src: "/banner-22-bags.png",
     width: 900,
     height: 655,
@@ -241,24 +151,15 @@ const PROMO_TILES: PromoTile[] = [
 ];
 
 const VIDEO_TILES: VideoTile[] = [
-  { id: 1, title: "Luggages & Trolleys", path: "/category/luggages-trolleys", src: "/1.mp4" },
-  { id: 2, title: "Backpacks", path: "/category/backpacks", src: "/2.mp4" },
-  { id: 3, title: "Lingerie & Sleepwear", path: "/category/lingerie-sleepwear", src: "/4.mp4" },
-  { id: 4, title: "Western Wear", path: "/category/western-wear", src: "/3.mp4" },
+  { id: 1, title: "Luggages & Trolleys", path: "/shop?category=luggages-trolleys", src: "/1.mp4" },
+  { id: 2, title: "Backpacks", path: "/shop?category=backpacks", src: "/2.mp4" },
+  { id: 3, title: "Lingerie & Sleepwear", path: "/shop?category=lingerie-sleepwear", src: "/4.mp4" },
+  { id: 4, title: "Western Wear", path: "/shop?category=western-wear", src: "/3.mp4" },
 ];
-
-/* ============================================================
-   HELPERS
-   ============================================================ */
-function htmlToText(html: string): string {
-  if (typeof window === "undefined") return html.replace(/<[^>]*>/g, "");
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  return doc.body.textContent ?? "";
-}
 
 function parseAmount(html: string | null | undefined): number | null {
   if (!html) return null;
-  const match = htmlToText(html).match(/\d+(?:[.,]\d+)?/);
+  const match = html.replace(/<[^>]*>/g, "").match(/\d+(?:[.,]\d+)?/);
   if (!match) return null;
   const value = parseFloat(match[0].replace(",", "."));
   return Number.isFinite(value) ? value : null;
@@ -274,7 +175,7 @@ function getDiscountPercent(
   return Math.round(((regular - current) / regular) * 100);
 }
 
-function hasProductVariations(product: GraphQLProduct): boolean {
+function hasProductVariations(product: StorefrontProduct): boolean {
   return (product.variations?.nodes?.length ?? 0) > 0;
 }
 
@@ -290,20 +191,14 @@ function formatCartVariationName(
     .map((v) => v.replace(/[-_]+/g, " "))
     .join(", ");
 
-  if (attrLabel) {
-    return `${cleanProduct} — ${attrLabel}`;
-  }
+  if (attrLabel) return `${cleanProduct} — ${attrLabel}`;
 
   const rawVar = (variationName ?? "").trim();
   if (!rawVar) return cleanProduct;
 
   const escaped = cleanProduct.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const stripped = rawVar.replace(new RegExp(`^${escaped}\\s*[-–—|:]\\s*`, "i"), "").trim();
-
-  if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) {
-    return cleanProduct;
-  }
-
+  if (!stripped || stripped.toLowerCase() === cleanProduct.toLowerCase()) return cleanProduct;
   return `${cleanProduct} — ${stripped}`;
 }
 
@@ -315,9 +210,6 @@ function slugifyCategory(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/* ============================================================
-   ICONS
-   ============================================================ */
 function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -345,9 +237,6 @@ function ArrowRightIcon(): ReactNode {
   );
 }
 
-/* ============================================================
-   HERO CAROUSEL
-   ============================================================ */
 function HeroCarousel(): ReactNode {
   const [index, setIndex] = useState<number>(0);
   const [paused, setPaused] = useState<boolean>(false);
@@ -411,7 +300,7 @@ function HeroCarousel(): ReactNode {
                 decoding={idx === 0 ? "sync" : "async"}
                 fetchPriority={idx === 0 ? "high" : "low"}
                 onError={() => markFailed(slide.id)}
-                className="w-full h-auto max-h-60 sm:max-h-[380px] lg:max-h-[540px] object-contain block mx-auto select-none"
+                className="w-full h-auto max-h-60 sm:max-h-95 lg:max-h-135 object-contain block mx-auto select-none"
                 draggable={false}
               />
             </picture>
@@ -433,7 +322,7 @@ function HeroCarousel(): ReactNode {
             type="button"
             aria-label="Previous slide"
             onClick={() => goTo(activeIndex - 1)}
-            className="hidden sm:flex absolute z-20 left-4 lg:left-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#c2185b] hover:text-white hover:border-[#c2185b] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b]"
+            className="hidden sm:flex absolute z-20 left-4 lg:left-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#c2185b] hover:text-white hover:border-[#c2185b]"
           >
             <ChevronIcon direction="left" />
           </button>
@@ -441,7 +330,7 @@ function HeroCarousel(): ReactNode {
             type="button"
             aria-label="Next slide"
             onClick={() => goTo(activeIndex + 1)}
-            className="hidden sm:flex absolute z-20 right-4 lg:right-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#c2185b] hover:text-white hover:border-[#c2185b] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b]"
+            className="hidden sm:flex absolute z-20 right-4 lg:right-6 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/95 text-[#212529] border border-[#e9ecef] shadow-sm items-center justify-center transition-colors hover:bg-[#c2185b] hover:text-white hover:border-[#c2185b]"
           >
             <ChevronIcon direction="right" />
           </button>
@@ -454,7 +343,7 @@ function HeroCarousel(): ReactNode {
                 aria-label={`Go to slide ${i + 1}`}
                 aria-current={i === activeIndex}
                 onClick={() => goTo(i)}
-                className="w-6 h-6 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="w-6 h-6 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-full"
               >
                 <span
                   className={`block h-2 rounded-full transition-transform duration-300 ${
@@ -470,9 +359,6 @@ function HeroCarousel(): ReactNode {
   );
 }
 
-/* ============================================================
-   HOT LIST
-   ============================================================ */
 function HotList(): ReactNode {
   return (
     <section className="bg-white pt-5 pb-5 sm:pt-7 sm:pb-8" aria-label="Highlighted collections">
@@ -481,7 +367,7 @@ function HotList(): ReactNode {
           {HOT_CARDS.map((card) => (
             <div
               key={card.id}
-              className="relative overflow-hidden rounded-xl min-h-[145px] sm:min-h-[190px] lg:h-[225px] w-full border border-[#e9ecef] shadow-[0_1px_4px_rgba(33,37,41,0.04)]"
+              className="relative overflow-hidden rounded-xl min-h-36.25 sm:min-h-47.5 lg:h-56.25 w-full border border-[#e9ecef] shadow-[0_1px_4px_rgba(33,37,41,0.04)]"
               style={{ backgroundColor: card.bg }}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -514,7 +400,7 @@ function HotList(): ReactNode {
                 <Link
                   href={card.path}
                   aria-label={`Explore ${card.title.join(" ")}`}
-                  className="mt-3 sm:mt-4 inline-flex items-center justify-center h-8 sm:h-9 px-3 sm:px-4 bg-[#212529] hover:bg-[#c2185b] text-white text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider rounded-lg transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b]"
+                  className="mt-3 sm:mt-4 inline-flex items-center justify-center h-8 sm:h-9 px-3 sm:px-4 bg-[#212529] hover:bg-[#c2185b] text-white text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider rounded-lg transition-colors whitespace-nowrap"
                 >
                   Explore
                 </Link>
@@ -527,15 +413,12 @@ function HotList(): ReactNode {
   );
 }
 
-/* ============================================================
-   PRODUCT CARD
-   ============================================================ */
 interface ProductCardProps {
-  product: GraphQLProduct;
+  product: StorefrontProduct;
   isWishlisted: boolean;
-  onToggleWishlist: (product: GraphQLProduct) => void;
-  onAdd: (product: GraphQLProduct) => void;
-  onBuyNow: (product: GraphQLProduct) => void;
+  onToggleWishlist: (product: StorefrontProduct) => void;
+  onAdd: (product: StorefrontProduct) => void;
+  onBuyNow: (product: StorefrontProduct) => void;
 }
 
 function ProductCard({
@@ -547,7 +430,7 @@ function ProductCard({
 }: ProductCardProps): ReactNode {
   const categoryName: string = product.productCategories?.nodes?.[0]?.name ?? "Featured";
   const discount: number | null = getDiscountPercent(product.price, product.regularPrice);
-  const priceNum: number | null = parseAmount(product.price);
+  const priceNum: number | null = product.effectivePriceNum ?? parseAmount(product.price);
   const regularNum: number | null = parseAmount(product.regularPrice);
   const isOutOfStock: boolean = product.stockStatus === "OUT_OF_STOCK";
   const productHref: string = `/product/${product.slug}`;
@@ -606,15 +489,13 @@ function ProductCard({
           {product.name}
         </Link>
 
-        {product.stockStatus && (
-          <p
-            className={`text-[11px] font-medium ${
-              isOutOfStock ? "text-[#b02a37]" : "text-[#146c43]"
-            }`}
-          >
-            {isOutOfStock ? "Out of stock" : "In stock"}
-          </p>
-        )}
+        <p
+          className={`text-[11px] font-medium ${
+            isOutOfStock ? "text-[#b02a37]" : "text-[#146c43]"
+          }`}
+        >
+          {isOutOfStock ? "Out of stock" : "In stock"}
+        </p>
 
         <div className="mt-auto pt-2.5 flex flex-col gap-2">
           <div className="flex flex-wrap items-baseline gap-1.5">
@@ -663,18 +544,15 @@ function ProductCard({
   );
 }
 
-/* ============================================================
-   1. FEATURED PRODUCTS SECTION
-   ============================================================ */
 interface ShowcaseSectionProps {
-  products: GraphQLProduct[];
+  products: StorefrontProduct[];
   loading: boolean;
   error: string | null;
   wishlist: string[];
   onRetry: () => void;
-  onAdd: (product: GraphQLProduct) => void;
-  onBuyNow: (product: GraphQLProduct) => void;
-  onToggleWishlist: (product: GraphQLProduct) => void;
+  onAdd: (product: StorefrontProduct) => void;
+  onBuyNow: (product: StorefrontProduct) => void;
+  onToggleWishlist: (product: StorefrontProduct) => void;
 }
 
 function FeaturedProductsSection({
@@ -687,7 +565,7 @@ function FeaturedProductsSection({
   onBuyNow,
   onToggleWishlist,
 }: ShowcaseSectionProps): ReactNode {
-  const featuredItems: GraphQLProduct[] = useMemo(() => {
+  const featuredItems: StorefrontProduct[] = useMemo(() => {
     const starred = products.filter((p) => Boolean(p.featured));
     const source = starred.length > 0 ? starred : products;
     return source.slice(0, 8);
@@ -773,9 +651,6 @@ function FeaturedProductsSection({
   );
 }
 
-/* ============================================================
-   2. CORPORATE CATEGORY-WISE PURCHASE SECTION
-   ============================================================ */
 function CategoryPurchaseSection({
   products,
   loading,
@@ -791,7 +666,7 @@ function CategoryPurchaseSection({
     const map = new Map<string, CategorySummary>();
 
     for (const product of products) {
-      const unitPrice = parseAmount(product.price);
+      const unitPrice = product.effectivePriceNum ?? parseAmount(product.price);
       const imgUrl = product.image?.sourceUrl ?? null;
 
       for (const cat of product.productCategories?.nodes ?? []) {
@@ -830,7 +705,7 @@ function CategoryPurchaseSection({
     [categories, selectedSlug]
   );
 
-  const filteredByCategory: GraphQLProduct[] = useMemo(() => {
+  const filteredByCategory: StorefrontProduct[] = useMemo(() => {
     const list =
       selectedSlug === "ALL"
         ? products
@@ -989,9 +864,6 @@ function CategoryPurchaseSection({
   );
 }
 
-/* ============================================================
-   TRENDING PROMO TILES
-   ============================================================ */
 function TrendingSection(): ReactNode {
   return (
     <section
@@ -1019,7 +891,7 @@ function TrendingSection(): ReactNode {
               key={tile.id}
               href={tile.path}
               aria-label={tile.title}
-              className="group block w-full overflow-hidden rounded-xl bg-white border border-[#e9ecef] shadow-[0_1px_4px_rgba(33,37,41,0.04)] hover:shadow-[0_10px_24px_rgba(33,37,41,0.08)] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b]"
+              className="group block w-full overflow-hidden rounded-xl bg-white border border-[#e9ecef] shadow-[0_1px_4px_rgba(33,37,41,0.04)] hover:shadow-[0_10px_24px_rgba(33,37,41,0.08)] transition-all"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -1039,9 +911,6 @@ function TrendingSection(): ReactNode {
   );
 }
 
-/* ============================================================
-   VIDEO SECTION
-   ============================================================ */
 function VideoSection(): ReactNode {
   const sectionRef = useRef<HTMLElement>(null);
   const videoRefs = useRef<Array<HTMLVideoElement | null>>([]);
@@ -1100,7 +969,7 @@ function VideoSection(): ReactNode {
               key={tile.id}
               className="flex flex-col rounded-xl border border-[#e9ecef] bg-white overflow-hidden shadow-[0_1px_4px_rgba(33,37,41,0.04)]"
             >
-              <div className="relative w-full aspect-[388/607] overflow-hidden bg-[#f8f9fa]">
+              <div className="relative w-full aspect-388/607 overflow-hidden bg-[#f8f9fa]">
                 <video
                   ref={(el) => {
                     videoRefs.current[idx] = el;
@@ -1124,7 +993,7 @@ function VideoSection(): ReactNode {
                 <Link
                   href={tile.path}
                   aria-label={`Shop ${tile.title}`}
-                  className="w-full inline-flex items-center justify-center h-8 sm:h-9 px-3 bg-[#212529] hover:bg-[#c2185b] text-white text-[10.5px] sm:text-[11px] font-semibold uppercase tracking-wide rounded-lg transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b]"
+                  className="w-full inline-flex items-center justify-center h-8 sm:h-9 px-3 bg-[#212529] hover:bg-[#c2185b] text-white text-[10.5px] sm:text-[11px] font-semibold uppercase tracking-wide rounded-lg transition-colors whitespace-nowrap"
                 >
                   Shop now
                 </Link>
@@ -1137,12 +1006,9 @@ function VideoSection(): ReactNode {
   );
 }
 
-/* ============================================================
-   PAGE
-   ============================================================ */
 export default function HomePage(): ReactNode {
   const router = useRouter();
-  const [products, setProducts] = useState<GraphQLProduct[]>([]);
+  const [products, setProducts] = useState<StorefrontProduct[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState<number>(0);
@@ -1150,7 +1016,7 @@ export default function HomePage(): ReactNode {
   const [wishlist, setWishlist] = useState<string[]>([]);
   const [showScrollTop, setShowScrollTop] = useState<boolean>(false);
 
-  const [quickSelectProduct, setQuickSelectProduct] = useState<GraphQLProduct | null>(null);
+  const [quickSelectProduct, setQuickSelectProduct] = useState<StorefrontProduct | null>(null);
   const [quickSelectAction, setQuickSelectAction] = useState<QuickSelectAction | null>(null);
 
   useEffect(() => {
@@ -1172,45 +1038,37 @@ export default function HomePage(): ReactNode {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const warm = reloadKey === 0 ? getCachedGraphQL<HomeProductsData>(HOME_CACHE_KEY) : null;
-    if (warm?.products?.nodes) {
-      setProducts(warm.products.nodes);
-      setLoading(false);
-    }
-    const hasWarmCache = warm !== null;
+    let active = true;
 
     async function loadProducts(): Promise<void> {
       try {
-        if (!hasWarmCache) setLoading(true);
+        setLoading(true);
         setError(null);
 
-        const data: HomeProductsData = await fetchGraphQLCached<HomeProductsData>({
-          apiUrl: API_URL,
-          query: PRODUCTS_QUERY,
-          cacheKey: HOME_CACHE_KEY,
-          signal: controller.signal,
-          forceRefresh: reloadKey > 0,
+        const batch = await fetchStorefrontProductsBatch({
+          limit: 60,
+          offset: 0,
+          sort: "default",
         });
 
-        const list = data.products?.nodes ?? [];
-        setProducts(list);
+        if (!active) return;
+        setProducts(batch.products);
         preloadImageBatch(
-          list.map((p) => p.image?.sourceUrl),
+          batch.products.map((p) => p.image?.sourceUrl),
           12
         );
       } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (!hasWarmCache) {
-          setError(err instanceof Error ? err.message : "Unable to load products.");
-        }
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Unable to load products.");
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
-    loadProducts();
-    return () => controller.abort();
+    void loadProducts();
+    return () => {
+      active = false;
+    };
   }, [reloadKey]);
 
   useEffect(() => {
@@ -1226,13 +1084,7 @@ export default function HomePage(): ReactNode {
     image: string | null,
     unitPrice: number
   ): void => {
-    addToCart({
-      id: itemId,
-      slug,
-      name: itemName,
-      image,
-      price: unitPrice,
-    });
+    addToCart({ id: itemId, slug, name: itemName, image, price: unitPrice });
     setToast(`Added: ${itemName}`);
   };
 
@@ -1265,7 +1117,7 @@ export default function HomePage(): ReactNode {
     router.push("/checkout?mode=buy_now");
   };
 
-  const handleAddToCart = (product: GraphQLProduct): void => {
+  const handleAddToCart = (product: StorefrontProduct): void => {
     if (hasProductVariations(product)) {
       setQuickSelectProduct(product);
       setQuickSelectAction("cart");
@@ -1276,17 +1128,17 @@ export default function HomePage(): ReactNode {
       String(product.databaseId),
       product.name,
       product.image?.sourceUrl ?? null,
-      parseAmount(product.price) ?? 0
+      product.effectivePriceNum ?? parseAmount(product.price) ?? 0
     );
   };
 
-  const handleBuyNow = (product: GraphQLProduct): void => {
+  const handleBuyNow = (product: StorefrontProduct): void => {
     if (hasProductVariations(product)) {
       setQuickSelectProduct(product);
       setQuickSelectAction("buy_now");
       return;
     }
-    const price = parseAmount(product.price);
+    const price = product.effectivePriceNum ?? parseAmount(product.price);
     if (price === null) return;
     executeBuyNowWithId(
       product.slug,
@@ -1326,13 +1178,13 @@ export default function HomePage(): ReactNode {
     }
   };
 
-  const handleToggleWishlist = (product: GraphQLProduct): void => {
+  const handleToggleWishlist = (product: StorefrontProduct): void => {
     const added: boolean = toggleWishlist({
       id: product.id,
       slug: product.slug,
       name: product.name,
       image: product.image?.sourceUrl ?? null,
-      price: parseAmount(product.price) ?? 0,
+      price: product.effectivePriceNum ?? parseAmount(product.price) ?? 0,
     });
     setToast(added ? "Added to wishlist" : "Removed from wishlist");
   };

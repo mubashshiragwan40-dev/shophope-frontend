@@ -241,7 +241,7 @@ export default function SiteHeader(): ReactNode {
             <Link
               href="/my-account"
               aria-current={isActive("/my-account") ? "page" : undefined}
-              className={`hidden lg:inline-flex items-center text-[12.5px] font-semibold uppercase tracking-[0.05em] whitespace-nowrap transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b] ${
+              className={`hidden lg:inline-flex items-center text-[12.5px] font-semibold uppercase tracking-wider whitespace-nowrap transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b] ${
                 isActive("/my-account") ? "text-[#c2185b]" : "text-[#495057] hover:text-[#c2185b]"
               }`}
             >
@@ -355,7 +355,7 @@ export default function SiteHeader(): ReactNode {
                   key={link.href}
                   href={link.href}
                   aria-current={isActive(link.href) ? "page" : undefined}
-                  className={`py-3 text-[13px] font-semibold uppercase tracking-[0.05em] border-b border-[#f1f5f9] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b] ${
+                  className={`py-3 text-[13px] font-semibold uppercase tracking-wider border-b border-[#f1f5f9] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b] ${
                     isActive(link.href) ? "text-[#c2185b]" : "text-[#212529]"
                   }`}
                 >
@@ -365,7 +365,7 @@ export default function SiteHeader(): ReactNode {
               <Link
                 href="/my-account"
                 aria-current={isActive("/my-account") ? "page" : undefined}
-                className={`py-3 text-[13px] font-semibold uppercase tracking-[0.05em] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b] ${
+                className={`py-3 text-[13px] font-semibold uppercase tracking-wider rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c2185b] ${
                   isActive("/my-account") ? "text-[#c2185b]" : "text-[#212529]"
                 }`}
               >
