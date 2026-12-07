@@ -14,22 +14,38 @@ export type MetaEventParams = Record<
   MetaPrimitive | Array<string | number> | undefined
 >;
 
+export interface MetaTrackOptions {
+  eventID?: string;
+}
+
 declare global {
   interface Window {
     fbq?: (
       command: "init" | "track" | "trackCustom",
       eventNameOrId: string,
-      params?: MetaEventParams
+      params?: MetaEventParams,
+      options?: MetaTrackOptions
     ) => void;
     _fbq?: unknown;
   }
 }
 
-export function trackMetaEvent(eventName: string, params?: MetaEventParams): void {
+export function trackMetaEvent(
+  eventName: string,
+  params?: MetaEventParams,
+  eventId?: string
+): void {
   if (typeof window === "undefined") return;
   if (!META_PIXEL_ID || typeof window.fbq !== "function") return;
-  if (params) {
+
+  const options: MetaTrackOptions | undefined = eventId ? { eventID: eventId } : undefined;
+
+  if (params && options) {
+    window.fbq("track", eventName, params, options);
+  } else if (params) {
     window.fbq("track", eventName, params);
+  } else if (options) {
+    window.fbq("track", eventName, {}, options);
   } else {
     window.fbq("track", eventName);
   }

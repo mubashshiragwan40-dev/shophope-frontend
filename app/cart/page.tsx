@@ -251,7 +251,7 @@ export default function CartPage(): ReactNode {
       content_ids: items.map((item) => item.id),
       content_type: "product",
       value: Number(total.toFixed(3)),
-      currency: "KWD",
+      currency: "USD",
       num_items: itemCount,
     });
   };

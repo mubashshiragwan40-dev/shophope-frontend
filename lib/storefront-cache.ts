@@ -13,9 +13,12 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+export const STOREFRONT_GRAPHQL_ENDPOINT: string = "/api/graphql";
+
 const MEMORY_CACHE = new Map<string, CacheEntry<unknown>>();
 const DEFAULT_TTL_MS = 3 * 60 * 1000; // 3 minutes
 const STORAGE_PREFIX = "shophope-gql-cache:";
+const DEFAULT_TIMEOUT_MS = 20_000;
 
 function isClientBrowser(): boolean {
   return typeof window !== "undefined";
@@ -77,6 +80,13 @@ export function setCachedGraphQL<T>(
   writeStorageCache(`${STORAGE_PREFIX}${cacheKey}`, value, ttlMs);
 }
 
+function resolveEndpoint(apiUrl?: string): string {
+  if (!apiUrl || apiUrl.startsWith("http")) {
+    return STOREFRONT_GRAPHQL_ENDPOINT;
+  }
+  return apiUrl;
+}
+
 export async function fetchGraphQLCached<TData>({
   apiUrl,
   query,
@@ -86,7 +96,7 @@ export async function fetchGraphQLCached<TData>({
   signal,
   forceRefresh = false,
 }: {
-  apiUrl: string;
+  apiUrl?: string;
   query: string;
   variables?: Record<string, unknown>;
   cacheKey: string;
@@ -99,33 +109,72 @@ export async function fetchGraphQLCached<TData>({
     if (cached !== null) return cached;
   }
 
-  const res = await fetch(apiUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables }),
-    signal,
-  });
+  const endpoint = resolveEndpoint(apiUrl);
+  let lastError: Error | null = null;
 
-  if (!res.ok) {
-    throw new Error(`GraphQL request failed with status ${res.status}`);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+
+    const timeoutController = new AbortController();
+    const timeoutId = isClientBrowser()
+      ? window.setTimeout(() => timeoutController.abort(), DEFAULT_TIMEOUT_MS)
+      : undefined;
+
+    const onExternalAbort = (): void => timeoutController.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: timeoutController.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`Store request failed (${res.status}). Please try again.`);
+      }
+
+      const json = (await res.json()) as GraphQLPayload<TData>;
+      if (json.errors && json.errors.length > 0) {
+        throw new Error(json.errors[0].message);
+      }
+
+      if (!json.data) {
+        throw new Error("Empty response received from store.");
+      }
+
+      if (isClientBrowser()) {
+        setCachedGraphQL(cacheKey, json.data, ttlMs);
+      }
+      return json.data;
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      lastError =
+        err instanceof Error ? err : new Error("Unable to connect to the store right now.");
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onExternalAbort);
+    }
   }
 
-  const json = (await res.json()) as GraphQLPayload<TData>;
-  if (json.errors && json.errors.length > 0) {
-    throw new Error(json.errors[0].message);
-  }
-
-  if (!json.data) {
-    throw new Error("Empty GraphQL response.");
-  }
-
-  if (isClientBrowser()) {
-    setCachedGraphQL(cacheKey, json.data, ttlMs);
-  }
-  return json.data;
+  throw lastError ?? new Error("Unable to load products.");
 }
 
-export function preloadImageBatch(urls: Array<string | null | undefined>, limit: number = 12): void {
+export function preloadImageBatch(
+  urls: Array<string | null | undefined>,
+  limit: number = 12
+): void {
   if (!isClientBrowser()) return;
   const seen = new Set<string>();
   let count = 0;

@@ -75,11 +75,20 @@ interface GoogleCredentialResponse {
   credential?: string;
 }
 
-interface GooglePromptNotification {
-  isNotDisplayed?: () => boolean;
-  getNotDisplayedReason?: () => string;
-  isSkippedMoment?: () => boolean;
-  getSkippedReason?: () => string;
+interface GoogleTokenResponse {
+  access_token?: string;
+  error?: string;
+}
+
+interface GoogleTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+}
+
+interface GoogleUserInfoResponse {
+  given_name?: string;
+  family_name?: string;
+  name?: string;
+  email?: string;
 }
 
 declare global {
@@ -93,7 +102,14 @@ declare global {
             auto_select?: boolean;
             use_fedcm_for_prompt?: boolean;
           }) => void;
-          prompt: (momentListener?: (notification: GooglePromptNotification) => void) => void;
+        };
+        oauth2?: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            callback: (response: GoogleTokenResponse) => void;
+            error_callback?: (error: { type?: string; message?: string }) => void;
+          }) => GoogleTokenClient;
         };
       };
     };
@@ -159,6 +175,18 @@ function readExpressBuyNowItem(): CartItem | null {
   } catch {
     return null;
   }
+}
+
+function getCookieValue(name: string): string | undefined {
+  if (typeof document === "undefined" || !document.cookie) return undefined;
+  for (const part of document.cookie.split(";")) {
+    const eqIdx = part.indexOf("=");
+    const cookieName = (eqIdx > -1 ? part.slice(0, eqIdx) : part).trim();
+    if (cookieName === name) {
+      return eqIdx > -1 ? decodeURIComponent(part.slice(eqIdx + 1).trim()) : "";
+    }
+  }
+  return undefined;
 }
 
 function clearStaleAuthTokens(): void {
@@ -247,8 +275,10 @@ async function placeOrder(
 ): Promise<CreateOrderResponse> {
   clearStaleAuthTokens();
   const delivery: DeliveryMethod = "standard";
+  const fbp = getCookieValue("_fbp");
+  const fbc = getCookieValue("_fbc");
 
-  const body: CreateOrderRequest = {
+  const body: CreateOrderRequest & { meta?: { fbp?: string; fbc?: string } } = {
     customer: {
       email: form.email.trim() || undefined,
       firstName: form.firstName.trim(),
@@ -266,6 +296,7 @@ async function placeOrder(
     items: items.map((i) => ({ id: i.id, quantity: i.quantity })),
     delivery,
     payment: form.payment,
+    meta: { fbp, fbc },
   };
 
   const res = await fetch("/api/orders", {
@@ -756,6 +787,7 @@ function CheckoutContent(): ReactNode {
   const [autofillNotice, setAutofillNotice] = useState<string | null>(null);
   const [googleNotice, setGoogleNotice] = useState<string | null>(null);
   const [googleReady, setGoogleReady] = useState<boolean>(false);
+  const [googleLoading, setGoogleLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [orderRef, setOrderRef] = useState<string | null>(null);
@@ -765,15 +797,18 @@ function CheckoutContent(): ReactNode {
   const idempotencyKeyRef = useRef<string>("");
   const trackedPurchaseRef = useRef<string | null>(null);
   const googleInitializedRef = useRef<boolean>(false);
+  const tokenClientRef = useRef<GoogleTokenClient | null>(null);
 
-  const handleGoogleCredential = useCallback((res: GoogleCredentialResponse): void => {
-    if (!res.credential) return;
-    const payload = parseGoogleJwt(res.credential);
-    if (!payload) return;
-    const split = splitNameParts(payload.name);
-    const first = (payload.given_name ?? split.first).trim();
-    const last = (payload.family_name ?? split.last).trim();
-    const email = (payload.email ?? "").trim();
+  const applyGoogleProfile = useCallback((profile: {
+    given_name?: string;
+    family_name?: string;
+    name?: string;
+    email?: string;
+  }): void => {
+    const split = splitNameParts(profile.name);
+    const first = (profile.given_name ?? split.first).trim();
+    const last = (profile.family_name ?? split.last).trim();
+    const email = (profile.email ?? "").trim();
 
     setForm((prev) => ({
       ...prev,
@@ -795,23 +830,64 @@ function CheckoutContent(): ReactNode {
     );
   }, []);
 
+  const handleGoogleCredential = useCallback(
+    (res: GoogleCredentialResponse): void => {
+      if (!res.credential) return;
+      const payload = parseGoogleJwt(res.credential);
+      if (!payload) return;
+      applyGoogleProfile(payload);
+    },
+    [applyGoogleProfile]
+  );
+
   useEffect(() => {
     clearStaleAuthTokens();
     idempotencyKeyRef.current = newIdempotencyKey();
   }, []);
 
   useEffect(() => {
-    const gsi = window.google?.accounts?.id;
-    if (!GOOGLE_CLIENT_ID || !googleReady || !gsi || googleInitializedRef.current) return;
+    if (!GOOGLE_CLIENT_ID || !googleReady) return;
 
-    gsi.initialize({
-      client_id: GOOGLE_CLIENT_ID,
-      auto_select: false,
-      use_fedcm_for_prompt: true,
-      callback: handleGoogleCredential,
-    });
-    googleInitializedRef.current = true;
-  }, [googleReady, handleGoogleCredential]);
+    const idApi = window.google?.accounts?.id;
+    if (idApi && !googleInitializedRef.current) {
+      idApi.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        auto_select: false,
+        use_fedcm_for_prompt: false,
+        callback: handleGoogleCredential,
+      });
+      googleInitializedRef.current = true;
+    }
+
+    const oauth2 = window.google?.accounts?.oauth2;
+    if (oauth2 && !tokenClientRef.current) {
+      tokenClientRef.current = oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: "profile email",
+        callback: async (tokenResponse: GoogleTokenResponse) => {
+          setGoogleLoading(false);
+          if (!tokenResponse.access_token || tokenResponse.error) {
+            setGoogleNotice("Google sign-in was cancelled. You can fill your details below.");
+            return;
+          }
+          try {
+            const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+              headers: { Authorization: `Bearer ${tokenResponse.access_token}` },
+            });
+            if (!res.ok) throw new Error("Failed to fetch Google profile");
+            const info = (await res.json()) as GoogleUserInfoResponse;
+            applyGoogleProfile(info);
+          } catch {
+            setGoogleNotice("Unable to read Google profile. You can fill your details below.");
+          }
+        },
+        error_callback: () => {
+          setGoogleLoading(false);
+          setGoogleNotice("Google popup could not open. You can fill your details below.");
+        },
+      });
+    }
+  }, [googleReady, handleGoogleCredential, applyGoogleProfile]);
 
   useEffect(() => {
     let active = true;
@@ -900,27 +976,42 @@ function CheckoutContent(): ReactNode {
       return;
     }
 
-    const gsi = window.google?.accounts?.id;
-    if (!gsi) {
-      setGoogleNotice("Connecting to Google... please tap once more if the prompt does not appear.");
+    const oauth2 = window.google?.accounts?.oauth2;
+    if (!tokenClientRef.current && oauth2) {
+      tokenClientRef.current = oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: "profile email",
+        callback: async (tokenResponse: GoogleTokenResponse) => {
+          setGoogleLoading(false);
+          if (!tokenResponse.access_token || tokenResponse.error) {
+            setGoogleNotice("Google sign-in was cancelled. You can fill your details below.");
+            return;
+          }
+          try {
+            const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+              headers: { Authorization: `Bearer ${tokenResponse.access_token}` },
+            });
+            if (!res.ok) throw new Error("Failed to fetch Google profile");
+            const info = (await res.json()) as GoogleUserInfoResponse;
+            applyGoogleProfile(info);
+          } catch {
+            setGoogleNotice("Unable to read Google profile. You can fill your details below.");
+          }
+        },
+        error_callback: () => {
+          setGoogleLoading(false);
+          setGoogleNotice("Google popup could not open. You can fill your details below.");
+        },
+      });
+    }
+
+    if (!tokenClientRef.current) {
+      setGoogleNotice("Connecting to Google... please tap once more if the popup does not appear.");
       return;
     }
 
-    if (!googleInitializedRef.current) {
-      gsi.initialize({
-        client_id: GOOGLE_CLIENT_ID,
-        auto_select: false,
-        use_fedcm_for_prompt: true,
-        callback: handleGoogleCredential,
-      });
-      googleInitializedRef.current = true;
-    }
-
-    gsi.prompt((notification) => {
-      if (notification.isNotDisplayed?.() || notification.isSkippedMoment?.()) {
-        setGoogleNotice("Google prompt was dismissed or unavailable. You can fill your details below.");
-      }
-    });
+    setGoogleLoading(true);
+    tokenClientRef.current.requestAccessToken({ prompt: "select_account" });
   };
 
   const handleGovernorateChange = (newGov: string): void => {
@@ -1040,14 +1131,19 @@ function CheckoutContent(): ReactNode {
 
       if (trackedPurchaseRef.current !== order.orderNumber) {
         trackedPurchaseRef.current = order.orderNumber;
-        trackMetaEvent("Purchase", {
-          transaction_id: order.orderNumber,
-          content_ids: orderSnapshotIds,
-          content_type: "product",
-          value: orderSnapshotTotal,
-          currency: "KWD",
-          num_items: orderSnapshotItemsCount,
-        });
+        // Pass order.orderNumber as eventID so Meta deduplicates browser Pixel and server CAPI
+        trackMetaEvent(
+          "Purchase",
+          {
+            transaction_id: order.orderNumber,
+            content_ids: orderSnapshotIds,
+            content_type: "product",
+            value: orderSnapshotTotal,
+            currency: "USD",
+            num_items: orderSnapshotItemsCount,
+          },
+          order.orderNumber
+        );
       }
 
       setOrderPhone(order.phone);
@@ -1185,11 +1281,12 @@ function CheckoutContent(): ReactNode {
                   </div>
                   <button
                     type="button"
+                    disabled={googleLoading}
                     onClick={handleGoogleFill}
-                    className="w-full sm:w-auto h-11 px-4 rounded-lg border border-[#dee2e6] bg-white hover:bg-[#f1f3f5] text-[#212529] text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 transition-colors whitespace-nowrap"
+                    className="w-full sm:w-auto h-11 px-4 rounded-lg border border-[#dee2e6] bg-white hover:bg-[#f1f3f5] disabled:opacity-60 text-[#212529] text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 shrink-0 transition-colors whitespace-nowrap"
                   >
                     <GoogleIcon />
-                    <span>1-Click Fill with Google</span>
+                    <span>{googleLoading ? "Opening Google..." : "1-Click Fill with Google"}</span>
                   </button>
                 </div>
 

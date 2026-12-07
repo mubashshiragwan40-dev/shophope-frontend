@@ -8,9 +8,11 @@ import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
 import { addToCart, formatKD, type CartItem } from "@/lib/cart";
 import { EXPRESS_BUY_NOW_KEY } from "@/app/product/[slug]/product-client";
 import {
+  STOREFRONT_GRAPHQL_ENDPOINT,
   fetchGraphQLCached,
   getCachedGraphQL,
   preloadImageBatch,
+  setCachedGraphQL,
 } from "@/lib/storefront-cache";
 import { SHOP_OPEN_FILTERS_EVENT } from "@/components/site-header";
 import ProtectedProductImage from "@/components/protected-product-image";
@@ -36,6 +38,7 @@ interface GraphQLAttribute {
 }
 
 interface GraphQLProduct extends QuickSelectProduct {
+  featured?: boolean | null;
   stockStatus?: string | null;
   productCategories: { nodes: GraphQLCategory[] } | null;
   productTags?: { nodes: Array<{ name: string; slug: string }> } | null;
@@ -44,10 +47,20 @@ interface GraphQLProduct extends QuickSelectProduct {
   } | null;
 }
 
-interface ShopProductsData {
+interface GraphQLPageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+interface ShopProductsPageData {
   products?: {
+    pageInfo?: GraphQLPageInfo;
     nodes: GraphQLProduct[];
   };
+}
+
+interface ShopAllProductsCache {
+  nodes: GraphQLProduct[];
 }
 
 interface CategoryNode {
@@ -67,6 +80,7 @@ interface FilterState {
   categoryId: number | null;
   price: PriceRange;
   onSale: boolean;
+  featuredOnly: boolean;
   colors: string[];
   sizes: string[];
 }
@@ -82,17 +96,21 @@ type SortKey = "default" | "price-asc" | "price-desc" | "name-asc";
 /* ============================================================
    CONSTANTS
    ============================================================ */
-const API_URL: string =
-  process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "https://backend.shophope.online/graphql";
+const API_URL: string = STOREFRONT_GRAPHQL_ENDPOINT;
 
-const PRODUCTS_QUERY: string = `
-  query GetShopProducts($term: String) {
-    products(first: 100, where: { search: $term }) {
+const PRODUCTS_PAGE_QUERY: string = `
+  query GetShopProductsPage($term: String, $after: String) {
+    products(first: 50, after: $after, where: { search: $term }) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       nodes {
         id
         databaseId
         name
         slug
+        featured
         ... on InventoriedProduct {
           stockStatus
         }
@@ -103,7 +121,7 @@ const PRODUCTS_QUERY: string = `
         ... on VariableProduct {
           price
           regularPrice
-          variations(first: 40) {
+          variations(first: 25) {
             nodes {
               id
               databaseId
@@ -158,6 +176,7 @@ const PRODUCTS_QUERY: string = `
 
 const PAGE_SIZE: number = 12;
 const PARENT_VISIBLE_COUNT: number = 8;
+const MAX_FETCH_PAGES: number = 12;
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: "default", label: "Default sorting" },
@@ -170,6 +189,7 @@ const EMPTY_FILTERS: FilterState = {
   categoryId: null,
   price: { min: "", max: "" },
   onSale: false,
+  featuredOnly: false,
   colors: [],
   sizes: [],
 };
@@ -249,6 +269,7 @@ function countActiveFilters(filters: FilterState): number {
   if (filters.categoryId !== null) count += 1;
   if (filters.price.min !== "" || filters.price.max !== "") count += 1;
   if (filters.onSale) count += 1;
+  if (filters.featuredOnly) count += 1;
   count += filters.colors.length;
   count += filters.sizes.length;
   return count;
@@ -260,6 +281,7 @@ function buildCategoryTree(products: GraphQLProduct[]): CategoryNode[] {
 
   products.forEach((product) => {
     (product.productCategories?.nodes ?? []).forEach((cat) => {
+      if (!cat.name || cat.name.toLowerCase() === "uncategorized") return;
       byId.set(cat.databaseId, cat);
       if (!productIdsByCategory.has(cat.databaseId)) {
         productIdsByCategory.set(cat.databaseId, new Set<string>());
@@ -325,7 +347,7 @@ function findCategoryName(tree: CategoryNode[], targetId: number | null): string
 
 function isColorAttributeName(name: string): boolean {
   const n = name.toLowerCase();
-  return n.includes("color") || n.includes("colour");
+  return n.includes("color") || n.includes("colour") || n.includes("design") || n.includes("style");
 }
 
 function isSizeAttributeName(name: string): boolean {
@@ -389,7 +411,7 @@ function FilterIcon(): ReactNode {
 
 function CloseIcon(): ReactNode {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
@@ -623,7 +645,7 @@ function FiltersPanel({
       </SidebarSection>
 
       {availableColors.length > 0 && (
-        <SidebarSection title="Color">
+        <SidebarSection title="Color / Style">
           <ul className="space-y-1 text-[13.5px] text-[#495057] max-h-60 overflow-y-auto py-1 pr-1">
             {availableColors.map((color) => (
               <li key={color}>
@@ -666,16 +688,27 @@ function FiltersPanel({
         </SidebarSection>
       )}
 
-      <SidebarSection title="Offers & Stock">
-        <label className="flex items-center gap-2.5 cursor-pointer py-1.5 px-1.5 rounded-md hover:bg-[#f8f9fa] text-[13.5px] text-[#495057]">
-          <input
-            type="checkbox"
-            checked={value.onSale}
-            onChange={(e) => onChange({ ...value, onSale: e.target.checked })}
-            className="w-4 h-4 shrink-0 rounded accent-[#e91e63]"
-          />
-          <span>On sale only</span>
-        </label>
+      <SidebarSection title="Offers & Highlights">
+        <div className="space-y-1">
+          <label className="flex items-center gap-2.5 cursor-pointer py-1.5 px-1.5 rounded-md hover:bg-[#f8f9fa] text-[13.5px] text-[#495057]">
+            <input
+              type="checkbox"
+              checked={value.onSale}
+              onChange={(e) => onChange({ ...value, onSale: e.target.checked })}
+              className="w-4 h-4 shrink-0 rounded accent-[#e91e63]"
+            />
+            <span>On sale only</span>
+          </label>
+          <label className="flex items-center gap-2.5 cursor-pointer py-1.5 px-1.5 rounded-md hover:bg-[#f8f9fa] text-[13.5px] text-[#495057]">
+            <input
+              type="checkbox"
+              checked={value.featuredOnly}
+              onChange={(e) => onChange({ ...value, featuredOnly: e.target.checked })}
+              className="w-4 h-4 shrink-0 rounded accent-[#e91e63]"
+            />
+            <span>Featured picks only</span>
+          </label>
+        </div>
       </SidebarSection>
     </div>
   );
@@ -828,11 +861,18 @@ function ShopProductCard({
 
   return (
     <article className="group relative flex flex-col h-full bg-white rounded-xl border border-[#e9ecef] overflow-hidden shadow-[0_1px_4px_rgba(33,37,41,0.04)] hover:border-[#dee2e6] hover:shadow-[0_10px_24px_rgba(33,37,41,0.08)] lg:hover:-translate-y-0.5 transition-all duration-200">
-      {discount !== null && (
-        <span className="absolute top-2.5 left-2.5 z-10 bg-[#e91e63] text-white text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md">
-          {`-${discount}%`}
-        </span>
-      )}
+      <div className="absolute top-2.5 left-2.5 z-10 flex flex-wrap gap-1">
+        {discount !== null && (
+          <span className="bg-[#e91e63] text-white text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md">
+            {`-${discount}%`}
+          </span>
+        )}
+        {product.featured && (
+          <span className="bg-[#212529] text-white text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md">
+            Featured
+          </span>
+        )}
+      </div>
 
       <div className="relative p-2 sm:p-3 pb-0">
         <Link
@@ -947,7 +987,7 @@ function Pagination({
   if (pageCount <= 1) return null;
 
   return (
-    <nav aria-label="Pagination" className="mt-8 sm:mt-10 flex justify-center items-center gap-1.5 sm:gap-2">
+    <nav aria-label="Pagination" className="mt-8 sm:mt-10 flex justify-center items-center gap-1.5 sm:gap-2 flex-wrap">
       {Array.from({ length: pageCount }).map((_, i) => {
         const n: number = i + 1;
         const active: boolean = n === page;
@@ -980,11 +1020,12 @@ function ShopContent(): ReactNode {
   const searchTerm: string = (searchParams.get("search") ?? "").trim();
   const categorySlugParam: string = (searchParams.get("category") ?? "").trim().toLowerCase();
   const tagSlugParam: string = (searchParams.get("tag") ?? "").trim().toLowerCase();
+  const featuredParam: boolean = searchParams.get("featured") === "1";
   const isSearching: boolean = searchTerm !== "";
 
   const [reloadKey, setReloadKey] = useState<number>(0);
 
-  const cacheKey: string = `shop:products:v2:${isSearching ? searchTerm.toLowerCase() : "all"}`;
+  const cacheKey: string = `shop:products:v3:${isSearching ? searchTerm.toLowerCase() : "all"}`;
 
   const [products, setProducts] = useState<GraphQLProduct[]>(NO_PRODUCTS);
   const [loading, setLoading] = useState<boolean>(true);
@@ -1003,13 +1044,16 @@ function ShopContent(): ReactNode {
   const [sort, setSort] = useState<SortKey>("default");
   const [page, setPage] = useState<number>(1);
 
-  const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<FilterState>(() => ({
+    ...EMPTY_FILTERS,
+    featuredOnly: featuredParam,
+  }));
   const [desktopPriceDraft, setDesktopPriceDraft] = useState<PriceRange>({ min: "", max: "" });
 
   const [prevSearchTerm, setPrevSearchTerm] = useState<string>(searchTerm);
   if (searchTerm !== prevSearchTerm) {
     setPrevSearchTerm(searchTerm);
-    setFilters(EMPTY_FILTERS);
+    setFilters({ ...EMPTY_FILTERS, featuredOnly: featuredParam });
     setDesktopPriceDraft({ min: "", max: "" });
   }
 
@@ -1039,34 +1083,70 @@ function ShopContent(): ReactNode {
 
   useEffect(() => {
     const controller = new AbortController();
-    const warm = reloadKey === 0 ? getCachedGraphQL<ShopProductsData>(cacheKey) : null;
-    if (warm?.products?.nodes) {
-      setProducts(warm.products.nodes);
+    const warm = reloadKey === 0 ? getCachedGraphQL<ShopAllProductsCache>(cacheKey) : null;
+    if (warm?.nodes) {
+      setProducts(warm.nodes);
       setLoading(false);
     }
     const hasWarmCache = warm !== null;
 
-    async function loadProducts(): Promise<void> {
+    async function loadAllProducts(): Promise<void> {
       try {
         if (!hasWarmCache) setLoading(true);
         setError(null);
 
-        const data = await fetchGraphQLCached<ShopProductsData>({
-          apiUrl: API_URL,
-          query: PRODUCTS_QUERY,
-          variables: { term: isSearching ? searchTerm : null },
-          cacheKey,
-          signal: controller.signal,
-          forceRefresh: reloadKey > 0,
-        });
+        const collected: GraphQLProduct[] = [];
+        const seenIds = new Set<string>();
+        let afterCursor: string | null = null;
+        let pageCounter = 0;
+
+        while (pageCounter < MAX_FETCH_PAGES) {
+          const pageCacheKey: string = `${cacheKey}:p${pageCounter}:${afterCursor ?? "start"}`;
+          const queryVars: Record<string, unknown> = {
+            term: isSearching ? searchTerm : null,
+            after: afterCursor,
+          };
+
+          const batchData: ShopProductsPageData = await fetchGraphQLCached<ShopProductsPageData>({
+            apiUrl: API_URL,
+            query: PRODUCTS_PAGE_QUERY,
+            variables: queryVars,
+            cacheKey: pageCacheKey,
+            signal: controller.signal,
+            forceRefresh: reloadKey > 0,
+          });
+
+          if (controller.signal.aborted) return;
+
+          const nodes: GraphQLProduct[] = batchData.products?.nodes ?? [];
+          for (const item of nodes) {
+            if (!seenIds.has(item.id)) {
+              seenIds.add(item.id);
+              collected.push(item);
+            }
+          }
+
+          if (pageCounter === 0) {
+            setProducts([...collected]);
+            setLoading(false);
+            preloadImageBatch(
+              collected.map((p) => p.image?.sourceUrl),
+              PAGE_SIZE
+            );
+          }
+
+          const nextPageInfo: GraphQLPageInfo | undefined = batchData.products?.pageInfo;
+          if (!nextPageInfo?.hasNextPage || !nextPageInfo.endCursor || nodes.length === 0) {
+            break;
+          }
+
+          afterCursor = nextPageInfo.endCursor;
+          pageCounter += 1;
+        }
 
         if (!controller.signal.aborted) {
-          const list = data.products?.nodes ?? [];
-          setProducts(list);
-          preloadImageBatch(
-            list.map((p) => p.image?.sourceUrl),
-            PAGE_SIZE
-          );
+          setProducts(collected);
+          setCachedGraphQL<ShopAllProductsCache>(cacheKey, { nodes: collected });
         }
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
@@ -1078,7 +1158,7 @@ function ShopContent(): ReactNode {
       }
     }
 
-    loadProducts();
+    loadAllProducts();
     return () => controller.abort();
   }, [reloadKey, searchTerm, isSearching, cacheKey]);
 
@@ -1105,7 +1185,6 @@ function ShopContent(): ReactNode {
         (c) => c.slug.toLowerCase() === categorySlugParam
       );
       if (match) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
         setFilters((prev) =>
           prev.categoryId === match.databaseId ? prev : { ...prev, categoryId: match.databaseId }
         );
@@ -1151,6 +1230,7 @@ function ShopContent(): ReactNode {
         return false;
       }
       if (filters.onSale && getDiscountPercent(p.price, p.regularPrice) === null) return false;
+      if (filters.featuredOnly && !p.featured) return false;
       if (!productMatchesAttributeGroup(p, filters.colors, isColorAttributeName)) return false;
       if (!productMatchesAttributeGroup(p, filters.sizes, isSizeAttributeName)) return false;
       return true;
@@ -1176,7 +1256,10 @@ function ShopContent(): ReactNode {
 
   const pageCount: number = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage: number = Math.min(page, pageCount);
-  const pageItems: GraphQLProduct[] = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const pageItems: GraphQLProduct[] = filtered.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE
+  );
   const rangeStart: number = filtered.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
   const rangeEnd: number = Math.min(currentPage * PAGE_SIZE, filtered.length);
 
@@ -1219,6 +1302,16 @@ function ShopContent(): ReactNode {
         onRemove: () => setFilters((prev) => ({ ...prev, onSale: false })),
       });
     }
+    if (filters.featuredOnly) {
+      chips.push({
+        key: "featured",
+        label: "Featured only",
+        onRemove: () => {
+          setFilters((prev) => ({ ...prev, featuredOnly: false }));
+          if (featuredParam) router.push("/shop");
+        },
+      });
+    }
     for (const c of filters.colors) {
       chips.push({
         key: `color-${c}`,
@@ -1236,7 +1329,7 @@ function ShopContent(): ReactNode {
       });
     }
     return chips;
-  }, [categoryTree, filters, categorySlugParam, tagSlugParam, router]);
+  }, [categoryTree, filters, categorySlugParam, tagSlugParam, featuredParam, router]);
 
   const activeFilterCount: number = activeChips.length;
 
@@ -1257,7 +1350,7 @@ function ShopContent(): ReactNode {
   const handleClearAll = (): void => {
     setFilters(EMPTY_FILTERS);
     setDesktopPriceDraft({ min: "", max: "" });
-    if (categorySlugParam || tagSlugParam) {
+    if (categorySlugParam || tagSlugParam || featuredParam) {
       router.push("/shop");
     }
   };
@@ -1557,7 +1650,14 @@ function ShopContent(): ReactNode {
                 </div>
               )}
 
-              <Pagination page={currentPage} pageCount={pageCount} onChange={setPage} />
+              <Pagination
+                page={currentPage}
+                pageCount={pageCount}
+                onChange={(nextPage) => {
+                  setPage(nextPage);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+              />
             </div>
           </div>
         </div>
@@ -1597,7 +1697,7 @@ function ShopContent(): ReactNode {
 
       <div
         aria-live="polite"
-        className={`fixed bottom-20 md:bottom-6 left-4 sm:left-auto sm:right-6 z-60 max-w-[280px] bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
+        className={`fixed bottom-20 md:bottom-6 left-4 sm:left-auto sm:right-6 z-60 max-w-70 bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
           toast ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0 pointer-events-none"
         }`}
       >

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { wcFetch, WooError } from "@/lib/woocommerce";
 import { normalizeKuwaitPhone, validateCheckoutCustomer } from "@/lib/checkout-validation";
 import { sendWhatsAppOrderConfirmation } from "@/lib/whatsapp";
+import { sendPurchaseConversionsApi } from "@/lib/meta-capi";
 import {
   DELIVERY_FEE_KD,
   type CreateOrderResponse,
@@ -39,9 +40,18 @@ interface OrderLine {
   quantity: number;
 }
 
+interface MetaClientContext {
+  fbp?: unknown;
+  fbc?: unknown;
+  valueUsd?: unknown;
+  numItems?: unknown;
+  contentIds?: unknown;
+}
+
 /* ============================================================
    CONSTANTS
    ============================================================ */
+const CHECKOUT_SOURCE_URL: string = "https://www.shophope.online/checkout";
 const MAX_LINES: number = 50;
 const MIN_QUANTITY: number = 1;
 const MAX_QUANTITY: number = 50;
@@ -209,6 +219,22 @@ function readIdempotencyKey(request: Request): string | null {
   return /^[A-Za-z0-9_-]{8,100}$/.test(key) ? key : null;
 }
 
+function extractClientIp(request: Request): string | undefined {
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  return realIp || undefined;
+}
+
+function sanitizeOptionalString(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 async function findExistingOrder(key: string): Promise<WcCreatedOrder | null> {
   const found: WcCreatedOrder[] = await wcFetch<WcCreatedOrder[]>(
     `/orders?search=${encodeURIComponent(key)}&per_page=5`
@@ -238,6 +264,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       items?: unknown;
       delivery?: unknown;
       payment?: unknown;
+      meta?: MetaClientContext;
     };
 
     const delivery: DeliveryMethod = (b.delivery ?? "standard") as DeliveryMethod;
@@ -338,6 +365,35 @@ export async function POST(request: Request): Promise<NextResponse> {
         ],
         meta_data: metaData,
       }),
+    });
+
+    const numItemsCount = lines.reduce((sum, l) => sum + l.quantity, 0);
+    const fallbackTotal = Number(created.total);
+    const valueUsd =
+      typeof b.meta?.valueUsd === "number" && Number.isFinite(b.meta.valueUsd) && b.meta.valueUsd > 0
+        ? b.meta.valueUsd
+        : Number.isFinite(fallbackTotal) && fallbackTotal > 0
+          ? fallbackTotal
+          : 0;
+    const contentIds = Array.isArray(b.meta?.contentIds)
+      ? b.meta.contentIds.map((id) => String(id)).filter(Boolean)
+      : lines.map((l) => String(l.productId));
+
+    await sendPurchaseConversionsApi({
+      eventId: created.number,
+      eventSourceUrl: CHECKOUT_SOURCE_URL,
+      valueUsd,
+      numItems:
+        typeof b.meta?.numItems === "number" && Number.isFinite(b.meta.numItems) && b.meta.numItems > 0
+          ? b.meta.numItems
+          : numItemsCount,
+      contentIds,
+      email: hasRealEmail ? customer.email : undefined,
+      phone: customer.phone,
+      fbp: sanitizeOptionalString(b.meta?.fbp),
+      fbc: sanitizeOptionalString(b.meta?.fbc),
+      clientIpAddress: extractClientIp(request),
+      clientUserAgent: sanitizeOptionalString(request.headers.get("user-agent")),
     });
 
     await sendWhatsAppOrderConfirmation({

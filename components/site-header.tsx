@@ -21,6 +21,7 @@ export const SHOP_OPEN_FILTERS_EVENT: string = "shophope-open-shop-filters";
 const NAV_LINKS: Array<{ label: string; href: string }> = [
   { label: "Home", href: "/" },
   { label: "Shop", href: "/shop" },
+  { label: "Featured", href: "/featured" },
   { label: "Track Order", href: "/orders" },
 ];
 
@@ -333,7 +334,7 @@ export default function SiteHeader(): ReactNode {
           <ProductSearch onNavigate={() => setMenuOpen(false)} />
         </div>
 
-        {/* Desktop Search bar (toggles from header search icon) */}
+        {/* Desktop Search bar */}
         {searchOpen && (
           <div
             id="header-search"

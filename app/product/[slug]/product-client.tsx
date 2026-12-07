@@ -626,7 +626,7 @@ export default function ProductClient(): ReactNode {
       content_type: "product",
       content_category: categoryName,
       value: initialPrice,
-      currency: "KWD",
+      currency: "USD",
     });
   }, [product]);
 
@@ -921,7 +921,7 @@ export default function ProductClient(): ReactNode {
       content_name: itemName,
       content_type: "product",
       value: Number((unitPrice * quantity).toFixed(3)),
-      currency: "KWD",
+      currency: "USD",
     });
     setToast(`Added ${quantity} × ${itemName}`);
   };
@@ -960,7 +960,7 @@ export default function ProductClient(): ReactNode {
       content_name: itemName,
       content_type: "product",
       value: Number((unitPrice * quantity).toFixed(3)),
-      currency: "KWD",
+      currency: "USD",
       num_items: quantity,
     });
     router.push("/checkout?mode=buy_now");

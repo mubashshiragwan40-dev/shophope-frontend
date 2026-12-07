@@ -61,7 +61,7 @@ function ConfirmationContent(): ReactNode {
       ...(matchesSnapshot && typeof snapshot?.numItems === "number"
         ? { num_items: snapshot.numItems }
         : {}),
-      currency: "KWD",
+      currency: "USD",
     });
   }, [orderNumber]);
 
