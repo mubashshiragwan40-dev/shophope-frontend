@@ -440,16 +440,29 @@ export async function fetchStorefrontProductBySlug(
   slug: string
 ): Promise<StorefrontProduct | null> {
   const supabase = getSupabaseClient();
-  const cleanSlug = slug.trim().toLowerCase();
+  const cleanSlug = decodeURIComponent(slug).trim().toLowerCase();
+  if (!cleanSlug) return null;
 
-  const { data, error } = await supabase
+  const baseSelect =
+    "id, sku, slug, name, product_type, published, is_featured, short_description, description, in_stock, stock_qty, regular_price, sale_price, effective_price, on_sale, primary_image, gallery_images, tags, attributes, created_at";
+
+  let { data, error } = await supabase
     .from("products")
-    .select(
-      "id, sku, slug, name, product_type, published, is_featured, short_description, description, in_stock, stock_qty, regular_price, sale_price, effective_price, on_sale, primary_image, gallery_images, tags, attributes, created_at"
-    )
+    .select(baseSelect)
     .eq("published", true)
     .eq("slug", cleanSlug)
     .maybeSingle();
+
+  if (!data && !error) {
+    const fallback = await supabase
+      .from("products")
+      .select(baseSelect)
+      .eq("published", true)
+      .ilike("slug", cleanSlug)
+      .maybeSingle();
+    data = fallback.data;
+    error = fallback.error;
+  }
 
   if (error) {
     throw new Error(`Failed to fetch product by slug: ${error.message}`);

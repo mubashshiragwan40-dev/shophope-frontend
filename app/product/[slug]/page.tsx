@@ -1,92 +1,14 @@
 // app/product/[slug]/page.tsx
 import { Suspense, type ReactNode } from "react";
 import type { Metadata } from "next";
+import { fetchStorefrontProductBySlug } from "@/lib/supabase-storefront";
 import ProductClient from "./product-client";
 
 const SITE_URL: string = "https://shophope.online";
-const API_URL: string =
-  process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "https://backend.shophope.online/graphql";
-
-interface SeoProductNode {
-  databaseId: number;
-  name: string;
-  slug: string;
-  sku?: string | null;
-  shortDescription?: string | null;
-  description?: string | null;
-  price?: string | null;
-  regularPrice?: string | null;
-  stockStatus?: string | null;
-  image?: { sourceUrl: string } | null;
-  productCategories?: {
-    nodes: Array<{ name: string; slug: string }>;
-  } | null;
-}
 
 function stripHtml(html: string | null | undefined): string {
   if (!html) return "";
   return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function parsePriceNumber(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const text = stripHtml(raw);
-  const match = text.match(/\d+(?:[.,]\d+)?/);
-  if (!match) return null;
-  const num = parseFloat(match[0].replace(",", "."));
-  return Number.isFinite(num) ? num.toFixed(3) : null;
-}
-
-async function fetchProductSeo(slug: string): Promise<SeoProductNode | null> {
-  if (!slug) return null;
-  try {
-    const res = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: `
-          query GetProductSeo($slug: ID!) {
-            product(id: $slug, idType: SLUG) {
-              databaseId
-              name
-              slug
-              sku
-              shortDescription
-              description
-              ... on InventoriedProduct {
-                stockStatus
-              }
-              ... on SimpleProduct {
-                price
-                regularPrice
-              }
-              ... on VariableProduct {
-                price
-                regularPrice
-              }
-              image {
-                sourceUrl
-              }
-              productCategories {
-                nodes {
-                  name
-                  slug
-                }
-              }
-            }
-          }
-        `,
-        variables: { slug },
-      }),
-      next: { revalidate: 300 },
-    });
-
-    if (!res.ok) return null;
-    const json = (await res.json()) as { data?: { product?: SeoProductNode | null } };
-    return json.data?.product ?? null;
-  } catch {
-    return null;
-  }
 }
 
 export async function generateMetadata({
@@ -95,7 +17,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const product = await fetchProductSeo(slug);
+  const product = await fetchStorefrontProductBySlug(slug).catch(() => null);
 
   if (!product) {
     return {
@@ -104,7 +26,10 @@ export async function generateMetadata({
     };
   }
 
-  const priceStr = parsePriceNumber(product.price);
+  const priceStr =
+    product.effectivePriceNum !== null && Number.isFinite(product.effectivePriceNum)
+      ? product.effectivePriceNum.toFixed(3)
+      : null;
   const cleanDesc =
     stripHtml(product.shortDescription) ||
     stripHtml(product.description) ||
@@ -148,10 +73,13 @@ async function ProductJsonLd({
   params: Promise<{ slug: string }>;
 }): Promise<ReactNode> {
   const { slug } = await params;
-  const product = await fetchProductSeo(slug);
+  const product = await fetchStorefrontProductBySlug(slug).catch(() => null);
   if (!product) return null;
 
-  const priceStr = parsePriceNumber(product.price);
+  const priceStr =
+    product.effectivePriceNum !== null && Number.isFinite(product.effectivePriceNum)
+      ? product.effectivePriceNum.toFixed(3)
+      : null;
   const category = product.productCategories?.nodes?.[0];
   const productUrl = `${SITE_URL}/product/${product.slug}`;
   const imageUrl = product.image?.sourceUrl || `${SITE_URL}/logo.png`;
@@ -193,7 +121,7 @@ async function ProductJsonLd({
       {
         "@type": "Product",
         name: product.name,
-        image: [imageUrl],
+        image: product.galleryImages.length > 0 ? product.galleryImages : [imageUrl],
         description,
         sku: product.sku || String(product.databaseId),
         brand: {

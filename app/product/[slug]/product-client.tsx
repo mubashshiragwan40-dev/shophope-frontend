@@ -23,11 +23,13 @@ import {
   type CartItem,
 } from "@/lib/cart";
 import { WISHLIST_EVENT, readWishlist, toggleWishlist } from "@/lib/wishlist";
+import { preloadImageBatch } from "@/lib/storefront-cache";
 import {
-  fetchGraphQLCached,
-  getCachedGraphQL,
-  preloadImageBatch,
-} from "@/lib/storefront-cache";
+  fetchStorefrontProductBySlug,
+  fetchStorefrontProductsBatch,
+  type StorefrontProduct,
+  type StorefrontVariation,
+} from "@/lib/supabase-storefront";
 import { trackMetaEvent } from "@/components/meta-pixel";
 import ProtectedProductImage from "@/components/protected-product-image";
 import QuickSelectModal, {
@@ -36,146 +38,11 @@ import QuickSelectModal, {
   type QuickSelectVariation,
 } from "@/components/quick-select-modal";
 
-/* ============================================================
-   TYPES
-   ============================================================ */
-interface VariationAttribute {
-  name: string;
-  value: string;
-}
-
-interface GraphQLVariation {
-  id: string;
-  databaseId: number;
-  name: string;
-  price: string | null;
-  regularPrice: string | null;
-  stockStatus?: string | null;
-  purchasable?: boolean | null;
-  image: { sourceUrl: string } | null;
-  attributes: { nodes: VariationAttribute[] } | null;
-}
-
-interface GraphQLProduct extends QuickSelectProduct {
-  description: string | null;
-  shortDescription: string | null;
-  regularPrice: string | null;
-  productCategories: { nodes: Array<{ name: string; slug: string }> } | null;
-  productTags: { nodes: Array<{ name: string; slug: string }> } | null;
-  variations?: { nodes: GraphQLVariation[] } | null;
-}
-
-interface ProductData {
-  product?: GraphQLProduct | null;
-}
-
-interface ProductsData {
-  products?: { nodes: GraphQLProduct[] };
-}
-
 interface InfoItem {
   id: string;
   title: string;
   content: ReactNode;
 }
-
-/* ============================================================
-   CONSTANTS
-   ============================================================ */
-const API_URL: string =
-  process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "https://backend.shophope.online/graphql";
-
-const RELATED_CACHE_KEY: string = "product:related:8";
-
-const PRODUCT_QUERY: string = `
-  query GetProduct($slug: ID!) {
-    product(id: $slug, idType: SLUG) {
-      id
-      databaseId
-      name
-      slug
-      description
-      shortDescription
-      ... on SimpleProduct {
-        price
-        regularPrice
-      }
-      ... on VariableProduct {
-        price
-        regularPrice
-        variations(first: 40) {
-          nodes {
-            id
-            databaseId
-            name
-            price
-            regularPrice
-            ... on InventoriedProduct {
-              stockStatus
-            }
-            ... on ProductVariation {
-              purchasable
-            }
-            image {
-              sourceUrl
-            }
-            attributes {
-              nodes {
-                name
-                value
-              }
-            }
-          }
-        }
-      }
-      image {
-        sourceUrl
-      }
-      productCategories {
-        nodes {
-          name
-          slug
-        }
-      }
-      productTags {
-        nodes {
-          name
-          slug
-        }
-      }
-    }
-  }
-`;
-
-const RELATED_QUERY: string = `
-  query GetRelatedProducts {
-    products(first: 8) {
-      nodes {
-        id
-        databaseId
-        name
-        slug
-        ... on SimpleProduct {
-          price
-          regularPrice
-        }
-        ... on VariableProduct {
-          price
-          regularPrice
-        }
-        image {
-          sourceUrl
-        }
-        productCategories {
-          nodes {
-            name
-            slug
-          }
-        }
-      }
-    }
-  }
-`;
 
 const SHIPPING_POINTS: string[] = [
   "Orders are dispatched within 24 hours of confirmation and typically delivered within 3–6 working days across Kuwait.",
@@ -183,9 +50,6 @@ const SHIPPING_POINTS: string[] = [
   "Cash on Delivery (COD) is available with clear order confirmation before dispatch.",
 ];
 
-/* ============================================================
-   HELPERS
-   ============================================================ */
 function htmlToText(html: string): string {
   if (typeof window === "undefined") return html.replace(/<[^>]*>/g, "");
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -257,7 +121,7 @@ function isColorAttr(attrName: string): boolean {
   return k === "color" || k === "colour" || k.includes("color") || k.includes("colour");
 }
 
-function isVariationAvailable(v: GraphQLVariation): boolean {
+function isVariationAvailable(v: StorefrontVariation): boolean {
   if (v.purchasable === false) return false;
   if (v.stockStatus && v.stockStatus.trim().toUpperCase() === "OUT_OF_STOCK") {
     return false;
@@ -266,7 +130,7 @@ function isVariationAvailable(v: GraphQLVariation): boolean {
 }
 
 function variationMatchesAttr(
-  v: GraphQLVariation,
+  v: StorefrontVariation,
   attrName: string,
   expectedVal: string
 ): boolean {
@@ -306,9 +170,6 @@ function preloadImageUrls(urls: Iterable<string | null | undefined>): void {
   });
 }
 
-/* ============================================================
-   ICONS
-   ============================================================ */
 function HeartIcon({ filled = false }: { filled?: boolean }): ReactNode {
   return (
     <svg
@@ -347,9 +208,6 @@ function BagIcon(): ReactNode {
   );
 }
 
-/* ============================================================
-   PRODUCT GALLERY
-   ============================================================ */
 function ProductGallery({
   name,
   src,
@@ -376,9 +234,6 @@ function ProductGallery({
   );
 }
 
-/* ============================================================
-   INFO ACCORDION
-   ============================================================ */
 function InfoAccordion({ items }: { items: InfoItem[] }): ReactNode {
   const [openId, setOpenId] = useState<string | null>(items[0]?.id ?? null);
 
@@ -425,9 +280,6 @@ function InfoAccordion({ items }: { items: InfoItem[] }): ReactNode {
   );
 }
 
-/* ============================================================
-   SHARE BUTTONS
-   ============================================================ */
 function ShareButtons({ title }: { title: string }): ReactNode {
   const [copied, setCopied] = useState<boolean>(false);
 
@@ -492,12 +344,9 @@ function ShareButtons({ title }: { title: string }): ReactNode {
   );
 }
 
-/* ============================================================
-   RELATED PRODUCT CARD
-   ============================================================ */
-function RelatedCard({ product }: { product: GraphQLProduct }): ReactNode {
+function RelatedCard({ product }: { product: StorefrontProduct }): ReactNode {
   const discount: number | null = getDiscountPercent(product.price, product.regularPrice);
-  const priceNum: number | null = parseAmount(product.price);
+  const priceNum: number | null = product.effectivePriceNum ?? parseAmount(product.price);
   const regularNum: number | null = parseAmount(product.regularPrice);
   const href: string = `/product/${product.slug}`;
 
@@ -558,16 +407,13 @@ function RelatedCard({ product }: { product: GraphQLProduct }): ReactNode {
   );
 }
 
-/* ============================================================
-   PAGE
-   ============================================================ */
 export default function ProductClient(): ReactNode {
   const router = useRouter();
   const params = useParams<{ slug: string }>();
   const slug: string = typeof params?.slug === "string" ? params.slug : "";
 
-  const [product, setProduct] = useState<GraphQLProduct | null>(null);
-  const [related, setRelated] = useState<GraphQLProduct[]>([]);
+  const [product, setProduct] = useState<StorefrontProduct | null>(null);
+  const [related, setRelated] = useState<StorefrontProduct[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState<number>(0);
@@ -608,6 +454,7 @@ export default function ProductClient(): ReactNode {
     if (!product) return;
     preloadImageUrls([
       product.image?.sourceUrl,
+      ...product.galleryImages,
       ...(product.variations?.nodes ?? []).map((v) => v.image?.sourceUrl),
     ]);
   }, [product]);
@@ -617,7 +464,7 @@ export default function ProductClient(): ReactNode {
     if (trackedViewIdRef.current === product.databaseId) return;
     trackedViewIdRef.current = product.databaseId;
 
-    const initialPrice = parseAmount(product.price) ?? 0;
+    const initialPrice = product.effectivePriceNum ?? parseAmount(product.price) ?? 0;
     const categoryName = product.productCategories?.nodes?.[0]?.name;
 
     trackMetaEvent("ViewContent", {
@@ -632,83 +479,86 @@ export default function ProductClient(): ReactNode {
 
   useEffect(() => {
     if (!slug) return;
-    const controller = new AbortController();
-    const productCacheKey = `product:detail:${slug}`;
-    const warm = reloadKey === 0 ? getCachedGraphQL<ProductData>(productCacheKey) : null;
-
-    if (warm?.product) {
-      setProduct(warm.product);
-      setLoading(false);
-    }
-    const hasWarmCache = Boolean(warm?.product);
+    let active = true;
 
     async function loadMainProduct(): Promise<void> {
       try {
-        if (!hasWarmCache) setLoading(true);
+        setLoading(true);
         setError(null);
 
-        const data = await fetchGraphQLCached<ProductData>({
-          apiUrl: API_URL,
-          query: PRODUCT_QUERY,
-          variables: { slug },
-          cacheKey: productCacheKey,
-          signal: controller.signal,
-          forceRefresh: reloadKey > 0,
-        });
+        const found = await fetchStorefrontProductBySlug(slug);
+        if (!active) return;
 
-        const found: GraphQLProduct | null = data.product ?? null;
-        if (!found) throw new Error("Product not found.");
-
-        if (!controller.signal.aborted) {
-          setProduct(found);
-          setSelectedAttrs({});
-          setQuickSelectAction(null);
-          setQuantity(1);
-          setDescExpanded(false);
+        if (!found) {
+          throw new Error(`No product was found corresponding to the slug: ${slug}`);
         }
+
+        setProduct(found);
+        setSelectedAttrs({});
+        setQuickSelectAction(null);
+        setQuantity(1);
+        setDescExpanded(false);
       } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (!controller.signal.aborted && !hasWarmCache) {
-          setError(err instanceof Error ? err.message : "Unable to load product.");
-        }
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Unable to load product.");
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
-    loadMainProduct();
-    return () => controller.abort();
+    void loadMainProduct();
+    return () => {
+      active = false;
+    };
   }, [slug, reloadKey]);
 
   useEffect(() => {
     if (!slug) return;
-    const controller = new AbortController();
+    let active = true;
 
     async function loadRelated(): Promise<void> {
       try {
-        const data = await fetchGraphQLCached<ProductsData>({
-          apiUrl: API_URL,
-          query: RELATED_QUERY,
-          cacheKey: RELATED_CACHE_KEY,
-          signal: controller.signal,
+        const primaryCatSlug = product?.productCategories?.nodes?.[0]?.slug ?? null;
+        const batch = await fetchStorefrontProductsBatch({
+          limit: 8,
+          offset: 0,
+          categorySlug: primaryCatSlug,
+          sort: "default",
         });
-        if (!controller.signal.aborted) {
-          const nodes = data.products?.nodes ?? [];
-          const filtered = nodes.filter((p) => p.slug !== slug).slice(0, 4);
-          setRelated(filtered);
-          preloadImageBatch(
-            filtered.map((p) => p.image?.sourceUrl),
-            4
-          );
+
+        let candidates = batch.products.filter((p) => p.slug !== slug);
+        if (candidates.length < 4) {
+          const fallbackBatch = await fetchStorefrontProductsBatch({
+            limit: 8,
+            offset: 0,
+            sort: "default",
+          });
+          const seen = new Set(candidates.map((c) => c.slug));
+          for (const item of fallbackBatch.products) {
+            if (item.slug !== slug && !seen.has(item.slug)) {
+              seen.add(item.slug);
+              candidates.push(item);
+            }
+          }
         }
+
+        if (!active) return;
+        const finalRelated = candidates.slice(0, 4);
+        setRelated(finalRelated);
+        preloadImageBatch(
+          finalRelated.map((p) => p.image?.sourceUrl),
+          4
+        );
       } catch {
         // Non-critical related products failure
       }
     }
 
-    loadRelated();
-    return () => controller.abort();
-  }, [slug]);
+    void loadRelated();
+    return () => {
+      active = false;
+    };
+  }, [slug, product]);
 
   useEffect(() => {
     if (!toast) return;
@@ -719,7 +569,7 @@ export default function ProductClient(): ReactNode {
   const cartItemCount: number = useMemo(() => getCartCount(cartItems), [cartItems]);
   const cartSubtotal: number = useMemo(() => getCartSubtotal(cartItems), [cartItems]);
 
-  const variations: GraphQLVariation[] = useMemo(
+  const variations: StorefrontVariation[] = useMemo(
     () => (product?.variations?.nodes ?? []).filter(isVariationAvailable),
     [product]
   );
@@ -803,7 +653,7 @@ export default function ProductClient(): ReactNode {
     });
   }, [attributeGroups]);
 
-  const matchedVariation: GraphQLVariation | null = useMemo(() => {
+  const matchedVariation: StorefrontVariation | null = useMemo(() => {
     if (variations.length === 0) return null;
     if (attributeGroups.length === 0) return variations[0] ?? null;
 
@@ -817,7 +667,7 @@ export default function ProductClient(): ReactNode {
     return exact ?? null;
   }, [variations, attributeGroups, selectedAttrs]);
 
-  const previewVariation: GraphQLVariation | null = useMemo(() => {
+  const previewVariation: StorefrontVariation | null = useMemo(() => {
     if (matchedVariation) return matchedVariation;
     const activeEntries = Object.entries(selectedAttrs).filter(([, val]) => Boolean(val));
     if (activeEntries.length === 0) return null;
@@ -862,7 +712,8 @@ export default function ProductClient(): ReactNode {
       )
     : (product?.name ?? "");
 
-  const numericPrice: number | null = parseAmount(activePrice);
+  const numericPrice: number | null =
+    parseAmount(activePrice) ?? product?.effectivePriceNum ?? null;
   const numericRegularPrice: number | null = parseAmount(activeRegularPrice);
   const discount: number | null = useMemo(
     () => getDiscountPercent(activePrice, activeRegularPrice),
@@ -870,7 +721,7 @@ export default function ProductClient(): ReactNode {
   );
 
   const categories: Array<{ name: string; slug: string }> = product?.productCategories?.nodes ?? [];
-  const tags: Array<{ name: string; slug: string }> = product?.productTags?.nodes ?? [];
+  const tags: string[] = product?.tags ?? [];
   const shortDescText: string = stripHtml(product?.shortDescription);
   const descriptionText: string = stripHtml(product?.description) || shortDescText;
 
@@ -981,7 +832,7 @@ export default function ProductClient(): ReactNode {
       setQuickSelectAction("buy_now");
       return;
     }
-    const priceToUse = numericPrice ?? parseAmount(product.price) ?? 0;
+    const priceToUse = numericPrice ?? product.effectivePriceNum ?? 0;
     commitBuyNow(activeCartId, activeCartName, activeImage, priceToUse);
   };
 
@@ -1295,11 +1146,11 @@ export default function ProductClient(): ReactNode {
                       <span className="font-semibold text-[#212529] mr-1">Tags:</span>
                       {tags.map((tag) => (
                         <Link
-                          key={tag.slug}
-                          href={`/shop?tag=${tag.slug}`}
+                          key={tag}
+                          href={`/shop?tag=${encodeURIComponent(tag)}`}
                           className="h-7 px-2.5 inline-flex items-center bg-[#f8f9fa] border border-[#e9ecef] rounded-full text-[11px] text-[#495057] hover:border-[#e91e63] hover:text-[#e91e63] transition-colors"
                         >
-                          {tag.name}
+                          {tag}
                         </Link>
                       ))}
                     </div>
@@ -1333,13 +1184,12 @@ export default function ProductClient(): ReactNode {
       )}
 
       <QuickSelectModal
-        product={product}
+        product={product as QuickSelectProduct | null}
         action={quickSelectAction}
         onClose={() => setQuickSelectAction(null)}
         onConfirm={handleQuickSelectConfirm}
       />
 
-      {/* Mobile bottom sticky action bar */}
       {!loading && !error && product && (numericPrice !== null || variations.length > 0) && (
         <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur border-t border-[#dee2e6] shadow-[0_-4px_16px_rgba(33,37,41,0.1)] px-4 py-2.5 flex items-center justify-between gap-2.5">
           <div className="min-w-0">
