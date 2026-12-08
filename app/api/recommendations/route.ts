@@ -54,7 +54,9 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (wantedIds.length > 0) {
       const { data } = await supabase
         .from("products")
-        .select("id, slug, sku, name, effective_price, regular_price, sale_price, primary_image, in_stock")
+        .select(
+          "id, slug, sku, name, effective_price, regular_price, sale_price, primary_image, in_stock"
+        )
         .in("id", wantedIds)
         .eq("published", true);
 
@@ -66,7 +68,9 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (selected.length < 4) {
       const { data: fallback } = await supabase
         .from("products")
-        .select("id, slug, sku, name, effective_price, regular_price, sale_price, primary_image, in_stock")
+        .select(
+          "id, slug, sku, name, effective_price, regular_price, sale_price, primary_image, in_stock"
+        )
         .eq("published", true)
         .eq("in_stock", true)
         .neq("id", productId || 0)

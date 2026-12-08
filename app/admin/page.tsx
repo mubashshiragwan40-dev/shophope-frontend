@@ -124,6 +124,22 @@ function phoneDigits(raw: string | undefined): string {
   return d.length >= 8 ? d.slice(-8) : d;
 }
 
+function extractVariantLabel(rawName: string | null | undefined, parentName?: string): string {
+  const cleaned = cleanPlainText(rawName);
+  if (!cleaned) return "";
+  const cleanParent = cleanPlainText(parentName);
+  if (cleanParent && cleaned.toLowerCase().startsWith(cleanParent.toLowerCase())) {
+    const rest = cleaned.slice(cleanParent.length).replace(/^[\s\-–—:|]+/, "").trim();
+    if (rest) return rest;
+  }
+  const dashSplit = cleaned.split(/\s[-–—]\s/);
+  if (dashSplit.length > 1) {
+    const tail = dashSplit[dashSplit.length - 1].trim();
+    if (tail && tail.length <= 36) return tail;
+  }
+  return cleaned;
+}
+
 function escapeLabelHtml(raw: unknown): string {
   return String(raw ?? "")
     .replace(/&/g, "&amp;")
@@ -336,6 +352,92 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
   </script>
 </body>
 </html>`;
+}
+
+function VisualProductPicker({
+  label,
+  candidates,
+  selectedIds,
+  onToggle,
+}: {
+  label: string;
+  candidates: ProductRecord[];
+  selectedIds: number[];
+  onToggle: (id: number) => void;
+}): ReactNode {
+  const [search, setSearch] = useState<string>("");
+
+  const visibleItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return candidates;
+    return candidates.filter(
+      (p) =>
+        cleanPlainText(p.name).toLowerCase().includes(q) ||
+        String(p.sku || "").toLowerCase().includes(q)
+    );
+  }, [candidates, search]);
+
+  return (
+    <div className="bg-[#f8f9fa] border border-[#dee2e6] rounded-xl p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase text-[#212529]">
+          {label} ({selectedIds.length} selected)
+        </span>
+      </div>
+      <input
+        type="text"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder="Search product by name or SKU..."
+        className="w-full h-8 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
+      />
+      <div className="max-h-44 overflow-y-auto divide-y divide-[#e9ecef] bg-white border border-[#e9ecef] rounded-lg">
+        {visibleItems.map((item) => {
+          const checked = selectedIds.includes(item.id);
+          const displayPrice =
+            item.sale_price !== null && item.sale_price !== undefined
+              ? moneyNum(item.sale_price)
+              : moneyNum(item.regular_price);
+          return (
+            <label
+              key={item.id}
+              className={`flex items-center gap-2.5 p-2 cursor-pointer text-xs transition-colors ${
+                checked ? "bg-[#fff5f8]" : "hover:bg-[#f8f9fa]"
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => onToggle(item.id)}
+                className="accent-[#e91e63] shrink-0"
+              />
+              {item.primary_image ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={item.primary_image}
+                  alt={cleanPlainText(item.name)}
+                  className="w-10 h-10 rounded object-cover border border-[#e9ecef] shrink-0"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded bg-[#f1f3f5] shrink-0" />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-[#212529] truncate">
+                  {cleanPlainText(item.name)}
+                </p>
+                <p className="text-[11px] text-[#6c757d] truncate">
+                  {item.sku} · <strong className="text-[#212529]">KD {displayPrice.toFixed(3)}</strong>
+                </p>
+              </div>
+            </label>
+          );
+        })}
+        {visibleItems.length === 0 && (
+          <p className="p-3 text-center text-xs text-[#6c757d]">No matching products.</p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export default function AdminDashboardPage(): ReactNode {
@@ -822,7 +924,7 @@ export default function AdminDashboardPage(): ReactNode {
       (prod.variations || []).map((v) => ({
         tempId: `var-${v.id}`,
         id: v.id,
-        name: cleanPlainText(v.name),
+        name: extractVariantLabel(v.name, prod.name),
         sku: v.sku || "",
         regularPrice: v.regular_price !== null ? String(v.regular_price) : "",
         salePrice: v.sale_price !== null ? String(v.sale_price) : "",
@@ -1243,7 +1345,6 @@ export default function AdminDashboardPage(): ReactNode {
                 </button>
               </div>
 
-              {/* Search & Status Tabs */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#f1f5f9]">
                 <input
                   value={orderSearch}
@@ -1391,7 +1492,8 @@ export default function AdminDashboardPage(): ReactNode {
             <div className="space-y-4">
               {filteredOrders.map((ord) => {
                 const checked = selectedOrderIds.includes(ord.id);
-                const isRepeatCustomer = (phoneOrderCounts.get(phoneDigits(ord.customer_phone)) || 0) > 1;
+                const isRepeatCustomer =
+                  (phoneOrderCounts.get(phoneDigits(ord.customer_phone)) || 0) > 1;
                 return (
                   <div
                     key={ord.id}
@@ -1452,7 +1554,8 @@ export default function AdminDashboardPage(): ReactNode {
                         {(ord.items || []).map((item, idx) => (
                           <div key={idx} className="flex justify-between gap-2 text-[#495057]">
                             <span className="wrap-break-word">
-                              {cleanPlainText(item.name)} {item.sku ? `(${item.sku})` : ""} × {item.quantity}
+                              {cleanPlainText(item.name)} {item.sku ? `(${item.sku})` : ""} ×{" "}
+                              {item.quantity}
                             </span>
                             <span className="font-semibold shrink-0">
                               KD {moneyNum(item.line_total).toFixed(3)}
@@ -1609,50 +1712,28 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Upsell & Cross-Sell Selection */}
-              <div className="grid sm:grid-cols-2 gap-3 bg-[#f8f9fa] rounded-xl p-3">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
-                    Upsell Products (Frequently Bought Together)
-                  </label>
-                  <select
-                    multiple
-                    value={pUpsellIds.map(String)}
-                    onChange={(e) =>
-                      setPUpsellIds(
-                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
-                      )
-                    }
-                    className="w-full h-24 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
-                  >
-                    {products.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {cleanPlainText(item.name)} ({item.sku})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
-                    Cross-Sell Products (Complete the Look)
-                  </label>
-                  <select
-                    multiple
-                    value={pCrossSellIds.map(String)}
-                    onChange={(e) =>
-                      setPCrossSellIds(
-                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
-                      )
-                    }
-                    className="w-full h-24 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
-                  >
-                    {products.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {cleanPlainText(item.name)} ({item.sku})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {/* Visual Product Picker for Upsell & Cross-Sell */}
+              <div className="grid sm:grid-cols-2 gap-3">
+                <VisualProductPicker
+                  label="Upsell Products (Frequently Bought Together)"
+                  candidates={products}
+                  selectedIds={pUpsellIds}
+                  onToggle={(id) =>
+                    setPUpsellIds((prev) =>
+                      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                    )
+                  }
+                />
+                <VisualProductPicker
+                  label="Cross-Sell Products (Complete the Look)"
+                  candidates={products}
+                  selectedIds={pCrossSellIds}
+                  onToggle={(id) =>
+                    setPCrossSellIds((prev) =>
+                      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                    )
+                  }
+                />
               </div>
 
               {/* Drag & Drop Multi-Image R2 Gallery */}
@@ -1822,7 +1903,15 @@ export default function AdminDashboardPage(): ReactNode {
                         key={v.tempId}
                         className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white border border-[#dee2e6] px-3 py-2 rounded-lg"
                       >
-                        <span>
+                        <span className="flex items-center gap-2">
+                          {v.imageUrl && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={v.imageUrl}
+                              alt={v.name}
+                              className="w-7 h-7 rounded object-cover border"
+                            />
+                          )}
                           <strong>{v.name}</strong> · Reg KD {v.regularPrice || "0"} · Sale KD{" "}
                           {v.salePrice || "—"} · Stock {v.stockQty}
                         </span>
@@ -2040,7 +2129,7 @@ export default function AdminDashboardPage(): ReactNode {
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
             <form
               onSubmit={handleSaveEditModal}
-              className="w-full max-w-3xl bg-white rounded-2xl p-6 space-y-4 shadow-xl my-8 max-h-[90vh] overflow-y-auto"
+              className="w-full max-w-4xl bg-white rounded-2xl p-6 space-y-4 shadow-xl my-8 max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-[#e9ecef] pb-3">
                 <h2 className="text-lg font-bold text-[#212529]">
@@ -2125,54 +2214,28 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Upsell & Cross-Sell in Edit Modal */}
-              <div className="grid sm:grid-cols-2 gap-3 bg-[#f8f9fa] rounded-xl p-3">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
-                    Upsell Products
-                  </label>
-                  <select
-                    multiple
-                    value={editUpsellIds.map(String)}
-                    onChange={(e) =>
-                      setEditUpsellIds(
-                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
-                      )
-                    }
-                    className="w-full h-20 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
-                  >
-                    {products
-                      .filter((p) => p.id !== editingProduct.id)
-                      .map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {cleanPlainText(item.name)} ({item.sku})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
-                    Cross-Sell Products
-                  </label>
-                  <select
-                    multiple
-                    value={editCrossSellIds.map(String)}
-                    onChange={(e) =>
-                      setEditCrossSellIds(
-                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
-                      )
-                    }
-                    className="w-full h-20 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
-                  >
-                    {products
-                      .filter((p) => p.id !== editingProduct.id)
-                      .map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {cleanPlainText(item.name)} ({item.sku})
-                        </option>
-                      ))}
-                  </select>
-                </div>
+              {/* Visual Product Picker for Upsell & Cross-Sell in Edit Modal */}
+              <div className="grid sm:grid-cols-2 gap-3">
+                <VisualProductPicker
+                  label="Upsell Products"
+                  candidates={products.filter((p) => p.id !== editingProduct.id)}
+                  selectedIds={editUpsellIds}
+                  onToggle={(id) =>
+                    setEditUpsellIds((prev) =>
+                      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                    )
+                  }
+                />
+                <VisualProductPicker
+                  label="Cross-Sell Products"
+                  candidates={products.filter((p) => p.id !== editingProduct.id)}
+                  selectedIds={editCrossSellIds}
+                  onToggle={(id) =>
+                    setEditCrossSellIds((prev) =>
+                      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                    )
+                  }
+                />
               </div>
 
               {/* Gallery Images with Set Main Cover & Delete */}
@@ -2227,17 +2290,27 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Existing Variants Per-Variant Controls */}
-              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2.5">
+              {/* Existing Variants Table with Clear Color/Size Name, Column Headers & Thumbnail Picker */}
+              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2">
                 <p className="text-xs font-bold text-[#212529]">
-                  Variants ({editVariantsList.length}) — Price, Sale, Stock, Image, Stock Status &amp; Visibility
+                  Variants ({editVariantsList.length})
                 </p>
+                <div className="hidden sm:grid sm:grid-cols-[1.4fr_0.75fr_0.75fr_0.65fr_1.4fr_1fr] gap-2 px-2 text-[10px] font-bold uppercase text-[#6c757d]">
+                  <span>Variant / Color</span>
+                  <span>Reg KD</span>
+                  <span>Sale KD</span>
+                  <span>Stock</span>
+                  <span>Image (Thumb + URL)</span>
+                  <span>Status</span>
+                </div>
+
                 {editVariantsList.map((ev, idx) => (
                   <div
                     key={ev.tempId}
-                    className="bg-white border border-[#dee2e6] rounded-lg p-2.5 grid sm:grid-cols-6 gap-2 items-center text-xs"
+                    className="bg-white border border-[#dee2e6] rounded-lg p-2.5 grid sm:grid-cols-[1.4fr_0.75fr_0.75fr_0.65fr_1.4fr_1fr] gap-2 items-center text-xs"
                   >
                     <input
+                      aria-label="Variant color or size"
                       value={ev.name}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -2250,6 +2323,7 @@ export default function AdminDashboardPage(): ReactNode {
                     <input
                       type="number"
                       step="0.001"
+                      aria-label="Regular Price KD"
                       placeholder="Reg KD"
                       value={ev.regularPrice}
                       onChange={(e) => {
@@ -2263,6 +2337,7 @@ export default function AdminDashboardPage(): ReactNode {
                     <input
                       type="number"
                       step="0.001"
+                      aria-label="Sale Price KD"
                       placeholder="Sale KD"
                       value={ev.salePrice}
                       onChange={(e) => {
@@ -2275,6 +2350,7 @@ export default function AdminDashboardPage(): ReactNode {
                     />
                     <input
                       type="number"
+                      aria-label="Stock Qty"
                       placeholder="Stock"
                       value={ev.stockQty}
                       onChange={(e) => {
@@ -2285,17 +2361,50 @@ export default function AdminDashboardPage(): ReactNode {
                       }}
                       className="h-8 px-2 rounded border border-[#dee2e6]"
                     />
-                    <input
-                      placeholder="Image URL"
-                      value={ev.imageUrl}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setEditVariantsList((prev) =>
-                          prev.map((row, i) => (i === idx ? { ...row, imageUrl: val } : row))
-                        );
-                      }}
-                      className="h-8 px-2 rounded border border-[#dee2e6]"
-                    />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {ev.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={ev.imageUrl}
+                          alt={ev.name}
+                          className="w-8 h-8 rounded object-cover border shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded bg-[#f1f3f5] border shrink-0" />
+                      )}
+                      <input
+                        aria-label="Variant Image URL"
+                        placeholder="Image URL"
+                        value={ev.imageUrl}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditVariantsList((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, imageUrl: val } : row))
+                          );
+                        }}
+                        className="h-8 px-2 rounded border border-[#dee2e6] flex-1 min-w-0"
+                      />
+                      <label className="h-8 px-2 rounded border border-[#dee2e6] bg-[#f8f9fa] hover:bg-[#e9ecef] text-[10px] font-bold inline-flex items-center cursor-pointer shrink-0">
+                        <span>R2</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            if (e.target.files?.length) {
+                              const urls = await uploadGalleryFiles(e.target.files);
+                              if (urls[0]) {
+                                setEditVariantsList((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, imageUrl: urls[0] } : row
+                                  )
+                                );
+                              }
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -2334,7 +2443,7 @@ export default function AdminDashboardPage(): ReactNode {
                 {/* Add New Variant inside Edit Modal */}
                 <div className="pt-2 border-t border-[#e9ecef] grid sm:grid-cols-5 gap-2">
                   <input
-                    placeholder="New Variant (e.g. Black - XL)"
+                    placeholder="New Color/Size (e.g. Black - XL)"
                     value={editNewVarName}
                     onChange={(e) => setEditNewVarName(e.target.value)}
                     className="h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
