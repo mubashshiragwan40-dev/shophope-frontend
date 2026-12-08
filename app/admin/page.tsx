@@ -135,7 +135,7 @@ function extractVariantLabel(rawName: string | null | undefined, parentName?: st
   const dashSplit = cleaned.split(/\s[-–—]\s/);
   if (dashSplit.length > 1) {
     const tail = dashSplit[dashSplit.length - 1].trim();
-    if (tail && tail.length <= 36) return tail;
+    if (tail && tail.length <= 42) return tail;
   }
   return cleaned;
 }
@@ -392,7 +392,7 @@ function VisualProductPicker({
   }, [candidates, search]);
 
   return (
-    <div className="bg-[#f8f9fa] border border-[#dee2e6] rounded-xl p-3 space-y-2">
+    <div className="bg-[#f8f9fa] border border-[#dee2e6] rounded-xl p-3 space-y-2 min-w-0">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-bold uppercase text-[#212529]">
           {label} ({selectedIds.length} selected)
@@ -2017,7 +2017,7 @@ export default function AdminDashboardPage(): ReactNode {
                       <button
                         type="button"
                         onClick={() => openEditModal(prod)}
-                        className="h-8 px-3 rounded-lg bg-[#212529] text-white text-xs font-bold"
+                        className="h-8 px-3 rounded-lg bg-[#212529] text-white text-xs font-bold whitespace-nowrap shrink-0"
                       >
                         Edit
                       </button>
@@ -2026,7 +2026,7 @@ export default function AdminDashboardPage(): ReactNode {
                         onClick={() =>
                           void handleQuickProductPatch(prod, { published: !prod.published })
                         }
-                        className={`h-8 px-3 rounded-lg text-xs font-bold ${
+                        className={`h-8 px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${
                           prod.published
                             ? "bg-[#e8f5ee] text-[#198754]"
                             : "bg-[#f8d7da] text-[#842029]"
@@ -2039,14 +2039,14 @@ export default function AdminDashboardPage(): ReactNode {
                         onClick={() =>
                           void handleQuickProductPatch(prod, { in_stock: !prod.in_stock })
                         }
-                        className="h-8 px-3 rounded-lg border border-[#dee2e6] text-xs font-semibold"
+                        className="h-8 px-3 rounded-lg border border-[#dee2e6] text-xs font-semibold whitespace-nowrap shrink-0"
                       >
                         {prod.in_stock ? "In Stock" : "Out of Stock"}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleDeleteProduct(prod)}
-                        className="h-8 px-3 rounded-lg bg-[#fff5f5] text-[#c53030] text-xs font-bold"
+                        className="h-8 px-3 rounded-lg bg-[#fff5f5] text-[#c53030] text-xs font-bold whitespace-nowrap shrink-0"
                       >
                         Delete
                       </button>
@@ -2143,7 +2143,7 @@ export default function AdminDashboardPage(): ReactNode {
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
             <form
               onSubmit={handleSaveEditModal}
-              className="w-full max-w-4xl bg-white rounded-2xl p-6 space-y-4 shadow-xl my-8 max-h-[90vh] overflow-y-auto"
+              className="w-full max-w-5xl bg-white rounded-2xl p-6 space-y-4 shadow-xl my-8 max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-[#e9ecef] pb-3">
                 <h2 className="text-lg font-bold text-[#212529]">
@@ -2304,24 +2304,25 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Existing Variants Table with Clear Color/Size Name, Column Headers & Thumbnail Picker */}
-              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2">
+              {/* Existing Variants Grid with Aligned Columns, Gallery Picker & Single-Line Status */}
+              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2.5 overflow-x-auto">
                 <p className="text-xs font-bold text-[#212529]">
                   Variants ({editVariantsList.length})
                 </p>
-                <div className="hidden sm:grid sm:grid-cols-[1.4fr_0.75fr_0.75fr_0.65fr_1.4fr_1fr] gap-2 px-2 text-[10px] font-bold uppercase text-[#6c757d]">
-                  <span>Variant / Color</span>
-                  <span>Reg KD</span>
-                  <span>Sale KD</span>
-                  <span>Stock</span>
-                  <span>Image (Thumb + URL)</span>
-                  <span>Status</span>
+
+                <div className="min-w-[820px] grid grid-cols-[2fr_85px_85px_75px_1.8fr_auto] gap-2 px-2.5 text-[10px] font-bold uppercase text-[#6c757d]">
+                  <span>VARIANT / COLOR</span>
+                  <span>REG KD</span>
+                  <span>SALE KD</span>
+                  <span>STOCK</span>
+                  <span>IMAGE (THUMB + URL)</span>
+                  <span>STATUS</span>
                 </div>
 
                 {editVariantsList.map((ev, idx) => (
                   <div
                     key={ev.tempId}
-                    className="bg-white border border-[#dee2e6] rounded-lg p-2.5 grid sm:grid-cols-[1.4fr_0.75fr_0.75fr_0.65fr_1.4fr_1fr] gap-2 items-center text-xs"
+                    className="min-w-[820px] bg-white border border-[#dee2e6] rounded-lg p-2.5 grid grid-cols-[2fr_85px_85px_75px_1.8fr_auto] gap-2 items-center text-xs"
                   >
                     <input
                       aria-label="Variant color or size"
@@ -2332,7 +2333,7 @@ export default function AdminDashboardPage(): ReactNode {
                           prev.map((row, i) => (i === idx ? { ...row, name: val } : row))
                         );
                       }}
-                      className="h-8 px-2 rounded border border-[#dee2e6] font-semibold"
+                      className="h-8 px-2.5 rounded border border-[#dee2e6] font-semibold min-w-[180px]"
                     />
                     <input
                       type="number"
@@ -2346,7 +2347,7 @@ export default function AdminDashboardPage(): ReactNode {
                           prev.map((row, i) => (i === idx ? { ...row, regularPrice: val } : row))
                         );
                       }}
-                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                      className="h-8 px-2 rounded border border-[#dee2e6] min-w-0"
                     />
                     <input
                       type="number"
@@ -2360,7 +2361,7 @@ export default function AdminDashboardPage(): ReactNode {
                           prev.map((row, i) => (i === idx ? { ...row, salePrice: val } : row))
                         );
                       }}
-                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                      className="h-8 px-2 rounded border border-[#dee2e6] min-w-0"
                     />
                     <input
                       type="number"
@@ -2373,18 +2374,21 @@ export default function AdminDashboardPage(): ReactNode {
                           prev.map((row, i) => (i === idx ? { ...row, stockQty: val } : row))
                         );
                       }}
-                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                      className="h-8 px-2 rounded border border-[#dee2e6] min-w-0"
                     />
+
                     <div className="flex items-center gap-1.5 min-w-0">
                       {ev.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={ev.imageUrl}
                           alt={ev.name}
-                          className="w-8 h-8 rounded object-cover border shrink-0"
+                          className="w-9 h-9 rounded object-cover border border-[#dee2e6] shrink-0"
                         />
                       ) : (
-                        <div className="w-8 h-8 rounded bg-[#f1f3f5] border shrink-0" />
+                        <div className="w-9 h-9 rounded bg-[#f1f3f5] border border-[#dee2e6] shrink-0 flex items-center justify-center text-[9px] text-[#6c757d]">
+                          No Img
+                        </div>
                       )}
                       <input
                         aria-label="Variant Image URL"
@@ -2398,7 +2402,28 @@ export default function AdminDashboardPage(): ReactNode {
                         }}
                         className="h-8 px-2 rounded border border-[#dee2e6] flex-1 min-w-0"
                       />
-                      <label className="h-8 px-2 rounded border border-[#dee2e6] bg-[#f8f9fa] hover:bg-[#e9ecef] text-[10px] font-bold inline-flex items-center cursor-pointer shrink-0">
+                      {editGallery.length > 0 && (
+                        <select
+                          aria-label="Select image from gallery"
+                          value={editGallery.includes(ev.imageUrl) ? ev.imageUrl : ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) return;
+                            setEditVariantsList((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, imageUrl: val } : row))
+                            );
+                          }}
+                          className="h-8 px-1.5 rounded border border-[#dee2e6] bg-[#f8f9fa] text-[10px] max-w-[78px] shrink-0"
+                        >
+                          <option value="">Gallery</option>
+                          {editGallery.map((gUrl, gIdx) => (
+                            <option key={`${gUrl}-${gIdx}`} value={gUrl}>
+                              #{gIdx + 1}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <label className="h-8 px-2 rounded border border-[#dee2e6] bg-[#f8f9fa] hover:bg-[#e9ecef] text-[10px] font-bold inline-flex items-center cursor-pointer whitespace-nowrap shrink-0">
                         <span>R2</span>
                         <input
                           type="file"
@@ -2419,7 +2444,8 @@ export default function AdminDashboardPage(): ReactNode {
                         />
                       </label>
                     </div>
-                    <div className="flex items-center gap-1.5">
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() =>
@@ -2429,11 +2455,11 @@ export default function AdminDashboardPage(): ReactNode {
                             )
                           )
                         }
-                        className={`px-2 py-1 rounded text-[10px] font-bold ${
+                        className={`h-7 px-2.5 rounded text-[10px] font-bold whitespace-nowrap shrink-0 ${
                           ev.inStock ? "bg-[#e8f5ee] text-[#198754]" : "bg-[#f8d7da] text-[#842029]"
                         }`}
                       >
-                        {ev.inStock ? "In Stock" : "Out"}
+                        {ev.inStock ? "In Stock" : "Out of Stock"}
                       </button>
                       <button
                         type="button"
@@ -2444,7 +2470,7 @@ export default function AdminDashboardPage(): ReactNode {
                             )
                           )
                         }
-                        className={`px-2 py-1 rounded text-[10px] font-bold ${
+                        className={`h-7 px-2.5 rounded text-[10px] font-bold whitespace-nowrap shrink-0 ${
                           ev.published ? "bg-[#e7f1ff] text-[#0d6efd]" : "bg-[#f1f3f5] text-[#6c757d]"
                         }`}
                       >
