@@ -263,9 +263,9 @@ function validate(form: CheckoutForm): FormErrors {
 }
 
 function newIdempotencyKey(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-    b.toString(16).padStart(2, "0")
-  ).join("");
+  const fourDigits = Date.now().toString().slice(-4);
+  const twoDigits = Math.floor(10 + Math.random() * 90);
+  return `SH-${fourDigits}${twoDigits}`;
 }
 
 async function placeOrder(
@@ -1131,7 +1131,6 @@ function CheckoutContent(): ReactNode {
 
       if (trackedPurchaseRef.current !== order.orderNumber) {
         trackedPurchaseRef.current = order.orderNumber;
-        // Pass order.orderNumber as eventID so Meta deduplicates browser Pixel and server CAPI
         trackMetaEvent(
           "Purchase",
           {

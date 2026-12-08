@@ -163,6 +163,12 @@ function readIdempotencyKey(request: Request): string | null {
   return /^[A-Za-z0-9_-]{8,100}$/.test(key) ? key : null;
 }
 
+function generateShortOrderNumber(): string {
+  const fourDigits = Date.now().toString().slice(-4);
+  const twoDigits = Math.floor(10 + Math.random() * 90);
+  return `SH-${fourDigits}${twoDigits}`;
+}
+
 function extractClientIp(request: Request): string | undefined {
   const xff = request.headers.get("x-forwarded-for");
   if (xff) {
@@ -224,23 +230,6 @@ export async function POST(request: Request): Promise<NextResponse> {
     const supabase = getSupabaseAdmin();
 
     const idempotencyKey: string | null = readIdempotencyKey(request);
-    if (idempotencyKey) {
-      const { data: existingOrder } = await supabase
-        .from("orders")
-        .select("id, order_number, customer_email, customer_phone")
-        .eq("order_number", idempotencyKey)
-        .maybeSingle();
-
-      if (existingOrder) {
-        const reply: CreateOrderResponse = {
-          orderId: Number(existingOrder.id),
-          orderNumber: String(existingOrder.order_number),
-          email: existingOrder.customer_email ?? customer.email,
-          phone: existingOrder.customer_phone ?? customer.phone,
-        };
-        return NextResponse.json(reply, { status: 200 });
-      }
-    }
 
     const numericIds = Array.from(
       new Set(
@@ -391,9 +380,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       ? customer.email!.trim()
       : `guest_${eightDigits}@no-reply.shophope.online`;
 
-    const orderNumber: string =
-      idempotencyKey ||
-      `SH-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+    const orderNumber: string = generateShortOrderNumber();
 
     const shippingAddress = {
       first_name: customer.firstName,
@@ -411,6 +398,13 @@ export async function POST(request: Request): Promise<NextResponse> {
       country: KUWAIT_COUNTRY,
     };
 
+    const noteWithRef: string = [
+      customer.deliveryNote?.trim() || "",
+      idempotencyKey ? `Ref:${idempotencyKey.slice(0, 12)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
     const { data: createdOrder, error: orderErr } = await supabase
       .from("orders")
       .insert({
@@ -426,7 +420,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         customer_phone: customer.phone,
         customer_email: billingEmail,
         shipping_address: shippingAddress,
-        notes: customer.deliveryNote ?? "",
+        notes: noteWithRef,
       })
       .select("id, order_number, status, total")
       .single();
