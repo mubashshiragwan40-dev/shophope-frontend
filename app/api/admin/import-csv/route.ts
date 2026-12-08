@@ -12,12 +12,42 @@ interface ParsedAttribute {
   value?: string;
 }
 
+const COOKIE_NAME = "shophope_admin_session";
+
+function getValidSecrets(): string[] {
+  return [process.env.ADMIN_IMPORT_TOKEN, process.env.ADMIN_PASSWORD]
+    .map((s) => (s || "").trim())
+    .filter(Boolean);
+}
+
+function readCookieToken(req: NextRequest): string {
+  const cookieVal = req.cookies.get(COOKIE_NAME)?.value;
+  if (cookieVal) return decodeURIComponent(cookieVal).trim();
+
+  const cookieHeader = req.headers.get("cookie") || "";
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > -1 && part.slice(0, idx).trim() === COOKIE_NAME) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return "";
+}
+
 function isAuthorized(req: NextRequest): boolean {
-  const secret = process.env.ADMIN_IMPORT_TOKEN;
-  if (!secret) return false;
-  const authHeader = req.headers.get("authorization") || "";
-  const tokenHeader = req.headers.get("x-admin-token") || "";
-  return authHeader === `Bearer ${secret}` || tokenHeader === secret;
+  const secrets = getValidSecrets();
+  if (secrets.length === 0) return false;
+
+  const authHeader = (req.headers.get("authorization") || "").trim();
+  const tokenHeader = (req.headers.get("x-admin-token") || "").trim();
+  const cookieToken = readCookieToken(req);
+
+  return secrets.some(
+    (secret) =>
+      authHeader === `Bearer ${secret}` ||
+      tokenHeader === secret ||
+      cookieToken === secret
+  );
 }
 
 function parseCsvRecords(csvText: string): CsvRecord[] {
@@ -377,7 +407,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // 4. Sync parent price/stock summary from variations
     for (const varParentId of touchedVariableIds) {
-      await supabase.rpc("sync_variable_product_summary", { p_product_id: varParentId });
+      try {
+        await supabase.rpc("sync_variable_product_summary", { p_product_id: varParentId });
+      } catch {
+        // Ignore if RPC is not present
+      }
     }
 
     return NextResponse.json({
