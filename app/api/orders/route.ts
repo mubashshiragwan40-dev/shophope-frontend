@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { normalizeKuwaitPhone, validateCheckoutCustomer } from "@/lib/checkout-validation";
 import { sendWhatsAppOrderConfirmation } from "@/lib/whatsapp";
+import { sendNewOrderAdminEmail } from "@/lib/order-email";
 import { sendPurchaseConversionsApi } from "@/lib/meta-capi";
 import {
   DELIVERY_FEE_KD,
