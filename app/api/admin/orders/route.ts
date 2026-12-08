@@ -97,12 +97,12 @@ export async function GET(request: Request): Promise<NextResponse> {
       .from("orders")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(200);
+      .limit(250);
 
     if (ordErr) throw new Error(ordErr.message);
 
     const orderIds = (orders || []).map((o: { id: number }) => o.id);
-    let itemsByOrder = new Map<number, unknown[]>();
+    const itemsByOrder = new Map<number, unknown[]>();
 
     if (orderIds.length > 0) {
       const { data: items } = await supabase
@@ -397,6 +397,32 @@ export async function PATCH(request: Request): Promise<NextResponse> {
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Update failed." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request: Request): Promise<NextResponse> {
+  if (!isAuthorized(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const id = Number(searchParams.get("id") || 0);
+    if (!id) {
+      return NextResponse.json({ error: "Valid order id is required." }, { status: 400 });
+    }
+
+    const supabase = getSupabaseAdmin();
+    await supabase.from("order_items").delete().eq("order_id", id);
+    const { error } = await supabase.from("orders").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+
+    return NextResponse.json({ success: true });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to delete order." },
       { status: 500 }
     );
   }
