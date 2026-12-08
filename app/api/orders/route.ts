@@ -3,8 +3,8 @@ import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { normalizeKuwaitPhone, validateCheckoutCustomer } from "@/lib/checkout-validation";
 import { sendWhatsAppOrderConfirmation } from "@/lib/whatsapp";
-import { sendNewOrderAdminEmail } from "@/lib/order-email";
 import { sendPurchaseConversionsApi } from "@/lib/meta-capi";
+import { sendNewOrderAdminEmail } from "@/lib/order-email";
 import {
   DELIVERY_FEE_KD,
   type CreateOrderResponse,
@@ -488,6 +488,32 @@ export async function POST(request: Request): Promise<NextResponse> {
       });
     } catch (waErr) {
       console.warn("[orders] WhatsApp notification warning:", waErr);
+    }
+
+    try {
+      await sendNewOrderAdminEmail({
+        orderNumber: String(createdOrder.order_number),
+        customerName: `${customer.firstName} ${customer.lastName}`.trim(),
+        customerPhone: customer.phone,
+        customerEmail: hasRealEmail ? customer.email : undefined,
+        governorate: customer.governorate,
+        area: customer.area,
+        addressLine1: shippingAddress.address_1,
+        addressLine2: shippingAddress.address_2 || undefined,
+        notes: customer.deliveryNote || undefined,
+        subtotal,
+        shippingFee,
+        total,
+        items: orderItemsToInsert.map((item) => ({
+          name: item.name,
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+          line_total: item.line_total,
+          sku: item.sku,
+        })),
+      });
+    } catch (emailErr) {
+      console.warn("[orders] Admin email notification warning:", emailErr);
     }
 
     const reply: CreateOrderResponse = {
