@@ -24,19 +24,30 @@ interface NewOrderEmailPayload {
   items: OrderEmailItem[];
 }
 
+export interface LowStockAlertEntry {
+  kind: "product" | "variation";
+  name: string;
+  sku: string;
+  stockQty: number;
+}
+
 const ORDER_TRACK_URL = "https://www.shophope.online/orders";
 
-function decodeHtmlEntities(text: string): string {
-  return text
+export function cleanPlainText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\\n/g, "\n")
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">");
+    .replace(/&gt;/gi, ">")
+    .replace(/\r\n/g, "\n")
+    .trim();
 }
 
 function escapeHtml(text: string): string {
-  return decodeHtmlEntities(text)
+  return cleanPlainText(text)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -67,8 +78,8 @@ function buildWhatsAppAskLocationUrl(
   const waDigits = normalizeWaPhoneDigits(phone);
   if (!waDigits) return null;
 
-  const cleanOrder = decodeHtmlEntities(orderNumber).trim();
-  const cleanName = decodeHtmlEntities(customerName).trim();
+  const cleanOrder = cleanPlainText(orderNumber);
+  const cleanName = cleanPlainText(customerName);
   const message = `Hello ${cleanName || "Customer"}, thank you for your order #${cleanOrder} at Shop & Hope. Could you please share your exact WhatsApp/Google Maps location pin for delivery?`;
 
   return `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`;
@@ -110,8 +121,8 @@ function buildItemsTableHtml(items: OrderEmailItem[]): string {
 function buildItemsPlainText(items: OrderEmailItem[]): string {
   return items
     .map((item) => {
-      const cleanName = decodeHtmlEntities(item.name).trim();
-      const skuPart = item.sku ? ` (${decodeHtmlEntities(item.sku).trim()})` : "";
+      const cleanName = cleanPlainText(item.name);
+      const skuPart = item.sku ? ` (${cleanPlainText(item.sku)})` : "";
       return `- ${cleanName}${skuPart} × ${item.quantity} = KD ${item.line_total.toFixed(3)}`;
     })
     .join("\n");
@@ -150,7 +161,11 @@ async function postResendEmail(params: {
 
 export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Promise<void> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const toEmail = (process.env.ORDER_NOTIFY_EMAIL || "mubashshiragwan40@gmail.com").trim();
+  const toEmail = (
+    process.env.ORDER_NOTIFY_EMAIL ||
+    process.env.ADMIN_EMAIL ||
+    "mubashshiragwan40@gmail.com"
+  ).trim();
   const fromEmail = (
     process.env.ORDER_FROM_EMAIL || "Shop & Hope Orders <orders@shophope.online>"
   ).trim();
@@ -160,17 +175,17 @@ export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Pro
     return;
   }
 
-  const cleanOrderNumber = decodeHtmlEntities(payload.orderNumber).trim();
-  const cleanCustomerName = decodeHtmlEntities(payload.customerName).trim();
-  const cleanCustomerPhone = decodeHtmlEntities(payload.customerPhone).trim();
+  const cleanOrderNumber = cleanPlainText(payload.orderNumber);
+  const cleanCustomerName = cleanPlainText(payload.customerName);
+  const cleanCustomerPhone = cleanPlainText(payload.customerPhone);
   const cleanCustomerEmail = isDeliverableCustomerEmail(payload.customerEmail)
-    ? decodeHtmlEntities(payload.customerEmail!).trim()
+    ? cleanPlainText(payload.customerEmail!)
     : "";
-  const cleanGovernorate = decodeHtmlEntities(payload.governorate).trim();
-  const cleanArea = decodeHtmlEntities(payload.area).trim();
-  const cleanAddressLine1 = decodeHtmlEntities(payload.addressLine1).trim();
-  const cleanAddressLine2 = payload.addressLine2 ? decodeHtmlEntities(payload.addressLine2).trim() : "";
-  const cleanNotes = payload.notes ? decodeHtmlEntities(payload.notes).trim() : "";
+  const cleanGovernorate = cleanPlainText(payload.governorate);
+  const cleanArea = cleanPlainText(payload.area);
+  const cleanAddressLine1 = cleanPlainText(payload.addressLine1);
+  const cleanAddressLine2 = payload.addressLine2 ? cleanPlainText(payload.addressLine2) : "";
+  const cleanNotes = payload.notes ? cleanPlainText(payload.notes) : "";
 
   const safeOrderNumber = escapeHtml(cleanOrderNumber);
   const safeCustomerName = escapeHtml(cleanCustomerName);
@@ -180,7 +195,7 @@ export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Pro
   const safeArea = escapeHtml(cleanArea);
   const safeAddressLine1 = escapeHtml(cleanAddressLine1);
   const safeAddressLine2 = cleanAddressLine2 ? escapeHtml(cleanAddressLine2) : "";
-  const safeNotes = cleanNotes ? escapeHtml(cleanNotes) : "";
+  const safeNotes = cleanNotes ? escapeHtml(cleanNotes).replace(/\n/g, "<br/>") : "";
 
   const whatsappUrl = buildWhatsAppAskLocationUrl(
     cleanCustomerPhone,
@@ -281,13 +296,13 @@ export async function sendCustomerOrderConfirmationEmail(payload: NewOrderEmailP
   ).trim();
   const replyTo = (process.env.SUPPORT_REPLY_EMAIL || "customercare@shophope.online").trim();
 
-  const cleanOrderNumber = decodeHtmlEntities(payload.orderNumber).trim();
-  const cleanCustomerName = decodeHtmlEntities(payload.customerName).trim();
-  const cleanCustomerPhone = decodeHtmlEntities(payload.customerPhone).trim();
-  const cleanGovernorate = decodeHtmlEntities(payload.governorate).trim();
-  const cleanArea = decodeHtmlEntities(payload.area).trim();
-  const cleanAddressLine1 = decodeHtmlEntities(payload.addressLine1).trim();
-  const cleanAddressLine2 = payload.addressLine2 ? decodeHtmlEntities(payload.addressLine2).trim() : "";
+  const cleanOrderNumber = cleanPlainText(payload.orderNumber);
+  const cleanCustomerName = cleanPlainText(payload.customerName);
+  const cleanCustomerPhone = cleanPlainText(payload.customerPhone);
+  const cleanGovernorate = cleanPlainText(payload.governorate);
+  const cleanArea = cleanPlainText(payload.area);
+  const cleanAddressLine1 = cleanPlainText(payload.addressLine1);
+  const cleanAddressLine2 = payload.addressLine2 ? cleanPlainText(payload.addressLine2) : "";
 
   const safeOrderNumber = escapeHtml(cleanOrderNumber);
   const safeCustomerName = escapeHtml(cleanCustomerName);
@@ -377,5 +392,56 @@ export async function sendCustomerOrderConfirmationEmail(payload: NewOrderEmailP
     subject: `Order Confirmation #${cleanOrderNumber} — Shop & Hope`,
     html,
     text,
+  });
+}
+
+export async function sendLowStockAlertEmail(
+  orderNumber: string,
+  alerts: LowStockAlertEntry[]
+): Promise<void> {
+  if (alerts.length === 0) return;
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const toEmail = (
+    process.env.ORDER_NOTIFY_EMAIL ||
+    process.env.ADMIN_EMAIL ||
+    "mubashshiragwan40@gmail.com"
+  ).trim();
+  const fromEmail = (
+    process.env.ORDER_FROM_EMAIL || "Shop & Hope Orders <orders@shophope.online>"
+  ).trim();
+
+  if (!apiKey || !toEmail) return;
+
+  const listHtml = alerts
+    .map(
+      (a) =>
+        `<li style="margin-bottom:6px;"><strong>${escapeHtml(a.name)}</strong> (${escapeHtml(a.sku)}) — <span style="color:#c53030;font-weight:bold;">Stock left: ${a.stockQty}</span></li>`
+    )
+    .join("");
+
+  const listText = alerts
+    .map((a) => `- ${cleanPlainText(a.name)} (${cleanPlainText(a.sku)}): Stock left = ${a.stockQty}`)
+    .join("\n");
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;border:1px solid #feb2b2;border-radius:10px;overflow:hidden;">
+      <div style="background:#c53030;color:#fff;padding:14px 20px;">
+        <h2 style="margin:0;font-size:17px;">Low Stock Alert (Stock ≤ 2)</h2>
+      </div>
+      <div style="padding:18px;font-size:13px;color:#212529;line-height:1.6;">
+        <p>After Order <strong>#${escapeHtml(orderNumber)}</strong>, the following items reached stock ≤ 2:</p>
+        <ul>${listHtml}</ul>
+        <p><a href="https://www.shophope.online/admin">Open Admin Panel</a> to restock or hide variants.</p>
+      </div>
+    </div>
+  `;
+
+  await postResendEmail({
+    apiKey,
+    from: fromEmail,
+    to: [toEmail],
+    subject: `[Low Stock Alert] Order #${cleanPlainText(orderNumber)} — ${alerts.length} item(s) low`,
+    html,
+    text: `Low Stock Alert after Order #${cleanPlainText(orderNumber)}:\n${listText}`,
   });
 }

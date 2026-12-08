@@ -1,6 +1,7 @@
 // app/api/admin/products/route.ts
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { cleanPlainText } from "@/lib/order-email";
 
 const COOKIE_NAME = "shophope_admin_session";
 
@@ -36,6 +37,12 @@ function toPrice(val: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(3)) : null;
 }
 
+function toStockQty(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const n = parseInt(String(val), 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 export async function GET(request: Request): Promise<NextResponse> {
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -47,7 +54,7 @@ export async function GET(request: Request): Promise<NextResponse> {
       .from("products")
       .select("*")
       .order("id", { ascending: false })
-      .limit(150);
+      .limit(200);
 
     if (error) throw new Error(error.message);
 
@@ -57,7 +64,8 @@ export async function GET(request: Request): Promise<NextResponse> {
       const { data: variations } = await supabase
         .from("product_variations")
         .select("*")
-        .in("product_id", ids);
+        .in("product_id", ids)
+        .order("id", { ascending: true });
 
       for (const v of variations || []) {
         const pid = Number((v as { product_id: number }).product_id);
@@ -69,6 +77,9 @@ export async function GET(request: Request): Promise<NextResponse> {
 
     const merged = (products || []).map((p: Record<string, unknown>) => ({
       ...p,
+      name: cleanPlainText(String(p.name || "")),
+      description: cleanPlainText(String(p.description || "")),
+      short_description: cleanPlainText(String(p.short_description || "")),
       variations: varsByProd.get(Number(p.id)) || [],
     }));
 
@@ -100,6 +111,8 @@ export async function POST(request: Request): Promise<NextResponse> {
       description?: string;
       gallery_images?: string[];
       tags?: string[];
+      upsell_ids?: number[];
+      cross_sell_ids?: number[];
       variations?: Array<{
         name: string;
         sku?: string;
@@ -107,7 +120,8 @@ export async function POST(request: Request): Promise<NextResponse> {
         sale_price?: number | string | null;
         stock_qty?: number | string | null;
         image_url?: string | null;
-        attributes?: Array<{ name: string; value: string }>;
+        in_stock?: boolean;
+        published?: boolean;
       }>;
     };
 
@@ -115,13 +129,15 @@ export async function POST(request: Request): Promise<NextResponse> {
       return NextResponse.json({ error: "Product name is required." }, { status: 400 });
     }
 
+    const cleanName = cleanPlainText(body.name);
     const sku =
       body.sku?.trim() ||
-      `SKU-${toSlug(body.name)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    const slug = toSlug(`${body.name}-${sku}`);
+      `SKU-${toSlug(cleanName)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const slug = toSlug(`${cleanName}-${sku}`);
     const gallery = (body.gallery_images || []).map((u) => u.trim()).filter(Boolean);
     const hasVars = (body.variations?.length || 0) > 0;
     const pType = hasVars ? "variable" : body.product_type || "simple";
+    const parsedStock = toStockQty(body.stock_qty);
 
     const supabase = getSupabaseAdmin();
     const { data: created, error } = await supabase
@@ -129,21 +145,22 @@ export async function POST(request: Request): Promise<NextResponse> {
       .insert({
         sku,
         slug,
-        name: body.name.trim(),
+        name: cleanName,
         product_type: pType,
         published: body.published ?? true,
-        in_stock: body.in_stock ?? true,
-        stock_qty:
-          body.stock_qty !== undefined && body.stock_qty !== null && body.stock_qty !== ""
-            ? parseInt(String(body.stock_qty), 10)
-            : null,
+        in_stock: parsedStock === 0 ? false : (body.in_stock ?? true),
+        stock_qty: parsedStock,
         regular_price: toPrice(body.regular_price),
         sale_price: toPrice(body.sale_price),
         primary_image: gallery[0] || null,
         gallery_images: gallery,
-        short_description: body.short_description?.trim() || null,
-        description: body.description?.trim() || null,
+        short_description: body.short_description ? cleanPlainText(body.short_description) : null,
+        description: body.description ? cleanPlainText(body.description) : null,
         tags: body.tags || [],
+        meta: {
+          upsell_ids: body.upsell_ids || [],
+          cross_sell_ids: body.cross_sell_ids || [],
+        },
         updated_at: new Date().toISOString(),
       })
       .select("*")
@@ -154,27 +171,27 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     if (hasVars && body.variations) {
-      const varRows = body.variations.map((v, idx) => ({
-        product_id: created.id,
-        sku: v.sku?.trim() || `${sku}-V${idx + 1}`,
-        name: v.name.trim() || `${created.name} - Var ${idx + 1}`,
-        published: true,
-        in_stock: true,
-        stock_qty:
-          v.stock_qty !== undefined && v.stock_qty !== null && v.stock_qty !== ""
-            ? parseInt(String(v.stock_qty), 10)
-            : null,
-        regular_price: toPrice(v.regular_price) ?? toPrice(body.regular_price),
-        sale_price: toPrice(v.sale_price) ?? toPrice(body.sale_price),
-        image_url: v.image_url?.trim() || gallery[0] || null,
-        attributes: v.attributes || [],
-      }));
+      const varRows = body.variations.map((v, idx) => {
+        const vStock = toStockQty(v.stock_qty);
+        return {
+          product_id: created.id,
+          sku: v.sku?.trim() || `${sku}-V${idx + 1}-${Math.floor(10 + Math.random() * 89)}`,
+          name: cleanPlainText(v.name) || `${cleanName} - Var ${idx + 1}`,
+          published: v.published ?? true,
+          in_stock: vStock === 0 ? false : (v.in_stock ?? true),
+          stock_qty: vStock,
+          regular_price: toPrice(v.regular_price) ?? toPrice(body.regular_price),
+          sale_price: toPrice(v.sale_price) ?? toPrice(body.sale_price),
+          image_url: v.image_url?.trim() || gallery[0] || null,
+          attributes: [],
+        };
+      });
 
       await supabase.from("product_variations").upsert(varRows, { onConflict: "sku" });
       try {
         await supabase.rpc("sync_variable_product_summary", { p_product_id: created.id });
       } catch {
-        // Ignore if RPC is not defined in this environment
+        // Ignore if RPC is absent
       }
     }
 
@@ -203,6 +220,21 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       published?: boolean;
       primary_image?: string | null;
       gallery_images?: string[];
+      description?: string;
+      tags?: string[];
+      upsell_ids?: number[];
+      cross_sell_ids?: number[];
+      updatedVariations?: Array<{
+        id: number;
+        name: string;
+        sku?: string;
+        regular_price: number | string | null;
+        sale_price: number | string | null;
+        stock_qty: number | string | null;
+        image_url?: string | null;
+        in_stock: boolean;
+        published: boolean;
+      }>;
       newVariation?: {
         name: string;
         sku?: string;
@@ -210,6 +242,8 @@ export async function PATCH(request: Request): Promise<NextResponse> {
         sale_price?: number | string | null;
         stock_qty?: number | string | null;
         image_url?: string | null;
+        in_stock?: boolean;
+        published?: boolean;
       };
     };
 
@@ -218,6 +252,17 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     }
 
     const supabase = getSupabaseAdmin();
+    const { data: existing } = await supabase
+      .from("products")
+      .select("meta, primary_image, gallery_images")
+      .eq("id", body.id)
+      .single();
+
+    const existingMeta =
+      typeof existing?.meta === "object" && existing?.meta !== null
+        ? (existing.meta as Record<string, unknown>)
+        : {};
+
     const gallery = body.gallery_images
       ? body.gallery_images.map((u) => u.trim()).filter(Boolean)
       : undefined;
@@ -225,38 +270,68 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     const patch: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     };
-    if (body.name !== undefined) patch.name = body.name.trim();
+    if (body.name !== undefined) patch.name = cleanPlainText(body.name);
     if (body.regular_price !== undefined) patch.regular_price = toPrice(body.regular_price);
     if (body.sale_price !== undefined) patch.sale_price = toPrice(body.sale_price);
     if (body.in_stock !== undefined) patch.in_stock = body.in_stock;
     if (body.published !== undefined) patch.published = body.published;
+    if (body.description !== undefined) {
+      patch.description = cleanPlainText(body.description);
+      patch.short_description = cleanPlainText(body.description).slice(0, 140);
+    }
+    if (body.tags !== undefined) patch.tags = body.tags;
     if (body.stock_qty !== undefined) {
-      patch.stock_qty =
-        body.stock_qty === null || body.stock_qty === ""
-          ? null
-          : parseInt(String(body.stock_qty), 10);
+      patch.stock_qty = toStockQty(body.stock_qty);
     }
     if (gallery !== undefined) {
       patch.gallery_images = gallery;
-      patch.primary_image = body.primary_image ?? gallery[0] ?? null;
+      patch.primary_image =
+        body.primary_image && gallery.includes(body.primary_image)
+          ? body.primary_image
+          : gallery[0] ?? null;
     } else if (body.primary_image !== undefined) {
       patch.primary_image = body.primary_image;
     }
 
+    if (body.upsell_ids !== undefined || body.cross_sell_ids !== undefined) {
+      patch.meta = {
+        ...existingMeta,
+        ...(body.upsell_ids !== undefined ? { upsell_ids: body.upsell_ids } : {}),
+        ...(body.cross_sell_ids !== undefined ? { cross_sell_ids: body.cross_sell_ids } : {}),
+      };
+    }
+
+    if (Array.isArray(body.updatedVariations) && body.updatedVariations.length > 0) {
+      for (const v of body.updatedVariations) {
+        const vStock = toStockQty(v.stock_qty);
+        await supabase
+          .from("product_variations")
+          .update({
+            name: cleanPlainText(v.name),
+            ...(v.sku ? { sku: v.sku.trim() } : {}),
+            regular_price: toPrice(v.regular_price),
+            sale_price: toPrice(v.sale_price),
+            stock_qty: vStock,
+            in_stock: vStock === 0 ? false : v.in_stock,
+            published: v.published,
+            image_url: v.image_url?.trim() || null,
+          })
+          .eq("id", v.id);
+      }
+    }
+
     if (body.newVariation?.name?.trim()) {
       patch.product_type = "variable";
+      const nvStock = toStockQty(body.newVariation.stock_qty);
       await supabase.from("product_variations").insert({
         product_id: body.id,
-        sku: body.newVariation.sku?.trim() || `VAR-${body.id}-${Date.now().toString().slice(-4)}`,
-        name: body.newVariation.name.trim(),
-        published: true,
-        in_stock: true,
-        stock_qty:
-          body.newVariation.stock_qty !== undefined &&
-          body.newVariation.stock_qty !== null &&
-          body.newVariation.stock_qty !== ""
-            ? parseInt(String(body.newVariation.stock_qty), 10)
-            : null,
+        sku:
+          body.newVariation.sku?.trim() ||
+          `VAR-${body.id}-${Date.now().toString().slice(-4)}`,
+        name: cleanPlainText(body.newVariation.name),
+        published: body.newVariation.published ?? true,
+        in_stock: nvStock === 0 ? false : (body.newVariation.in_stock ?? true),
+        stock_qty: nvStock,
         regular_price: toPrice(body.newVariation.regular_price),
         sale_price: toPrice(body.newVariation.sale_price),
         image_url: body.newVariation.image_url?.trim() || null,

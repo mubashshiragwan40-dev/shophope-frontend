@@ -5,8 +5,11 @@ import { normalizeKuwaitPhone, validateCheckoutCustomer } from "@/lib/checkout-v
 import { sendWhatsAppOrderConfirmation } from "@/lib/whatsapp";
 import { sendPurchaseConversionsApi } from "@/lib/meta-capi";
 import {
+  cleanPlainText,
   sendCustomerOrderConfirmationEmail,
+  sendLowStockAlertEmail,
   sendNewOrderAdminEmail,
+  type LowStockAlertEntry,
 } from "@/lib/order-email";
 import {
   DELIVERY_FEE_KD,
@@ -151,7 +154,7 @@ function parseItems(raw: unknown): OrderLine[] {
     lines.push({
       itemId: rawIdStr,
       quantity,
-      name: typeof e.name === "string" && e.name.trim() ? e.name.trim() : undefined,
+      name: typeof e.name === "string" && e.name.trim() ? cleanPlainText(e.name) : undefined,
       price: e.price !== undefined ? toMoney(e.price) : undefined,
       image: typeof e.image === "string" && e.image.trim() ? e.image.trim() : null,
       sku: typeof e.sku === "string" && e.sku.trim() ? e.sku.trim() : null,
@@ -188,7 +191,7 @@ function extractClientIp(request: Request): string | undefined {
 
 function sanitizeOptionalString(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
+  const trimmed = cleanPlainText(raw);
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
@@ -293,6 +296,13 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     let subtotal = 0;
+    const lowStockAlerts: LowStockAlertEntry[] = [];
+    const stockUpdates: Array<{
+      kind: "product" | "variation";
+      id: number;
+      nextQty: number;
+    }> = [];
+
     const orderItemsToInsert: Array<{
       product_id: number | null;
       variation_id: number | null;
@@ -337,11 +347,24 @@ export async function POST(request: Request): Promise<NextResponse> {
         const lineTotal = Number((unitPrice * line.quantity).toFixed(3));
         subtotal = Number((subtotal + lineTotal).toFixed(3));
 
+        if (matchedVar.stock_qty !== null) {
+          const remaining = Math.max(0, matchedVar.stock_qty - line.quantity);
+          stockUpdates.push({ kind: "variation", id: matchedVar.id, nextQty: remaining });
+          if (remaining <= 2) {
+            lowStockAlerts.push({
+              kind: "variation",
+              name: cleanPlainText(matchedVar.name),
+              sku: matchedVar.sku,
+              stockQty: remaining,
+            });
+          }
+        }
+
         orderItemsToInsert.push({
           product_id: matchedVar.product_id,
           variation_id: matchedVar.id,
           sku: matchedVar.sku || line.sku || null,
-          name: line.name || matchedVar.name,
+          name: cleanPlainText(line.name || matchedVar.name),
           image_url: line.image || matchedVar.image_url || null,
           quantity: line.quantity,
           unit_price: unitPrice,
@@ -369,11 +392,24 @@ export async function POST(request: Request): Promise<NextResponse> {
         const lineTotal = Number((unitPrice * line.quantity).toFixed(3));
         subtotal = Number((subtotal + lineTotal).toFixed(3));
 
+        if (matchedProd.stock_qty !== null) {
+          const remaining = Math.max(0, matchedProd.stock_qty - line.quantity);
+          stockUpdates.push({ kind: "product", id: matchedProd.id, nextQty: remaining });
+          if (remaining <= 2) {
+            lowStockAlerts.push({
+              kind: "product",
+              name: cleanPlainText(matchedProd.name),
+              sku: matchedProd.sku,
+              stockQty: remaining,
+            });
+          }
+        }
+
         orderItemsToInsert.push({
           product_id: matchedProd.id,
           variation_id: null,
           sku: matchedProd.sku || line.sku || null,
-          name: line.name || matchedProd.name,
+          name: cleanPlainText(line.name || matchedProd.name),
           image_url: line.image || matchedProd.primary_image || null,
           quantity: line.quantity,
           unit_price: unitPrice,
@@ -388,7 +424,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           product_id: null,
           variation_id: null,
           sku: line.sku || null,
-          name: line.name || `Item ${line.itemId || "Order Line"}`,
+          name: cleanPlainText(line.name || `Item ${line.itemId || "Order Line"}`),
           image_url: line.image || null,
           quantity: line.quantity,
           unit_price: unitPrice,
@@ -409,8 +445,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     const orderNumber: string = generateShortOrderNumber();
 
     const shippingAddress = {
-      first_name: customer.firstName,
-      last_name: customer.lastName,
+      first_name: cleanPlainText(customer.firstName),
+      last_name: cleanPlainText(customer.lastName),
       address_1: `Block ${customer.block}, Street ${customer.street}, Building ${customer.building}`,
       address_2: [
         customer.floor ? `Floor ${customer.floor}` : "",
@@ -425,7 +461,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     };
 
     const noteWithRef: string = [
-      customer.deliveryNote?.trim() || "",
+      cleanPlainText(customer.deliveryNote) || "",
       refTag || "",
     ]
       .filter(Boolean)
@@ -442,7 +478,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         total,
         payment_method: "cod",
         payment_method_title: "Cash on delivery",
-        customer_name: `${customer.firstName} ${customer.lastName}`.trim(),
+        customer_name: `${cleanPlainText(customer.firstName)} ${cleanPlainText(customer.lastName)}`.trim(),
         customer_phone: customer.phone,
         customer_email: billingEmail,
         shipping_address: shippingAddress,
@@ -463,6 +499,20 @@ export async function POST(request: Request): Promise<NextResponse> {
     const { error: itemsErr } = await supabase.from("order_items").insert(lineRows);
     if (itemsErr) {
       throw new Error(itemsErr.message || "Failed to insert order items into Supabase.");
+    }
+
+    for (const upd of stockUpdates) {
+      if (upd.kind === "variation") {
+        await supabase
+          .from("product_variations")
+          .update({ stock_qty: upd.nextQty, in_stock: upd.nextQty > 0 })
+          .eq("id", upd.id);
+      } else {
+        await supabase
+          .from("products")
+          .update({ stock_qty: upd.nextQty, in_stock: upd.nextQty > 0 })
+          .eq("id", upd.id);
+      }
     }
 
     const numItemsCount = lines.reduce((sum, l) => sum + l.quantity, 0);
@@ -512,14 +562,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const emailPayload = {
       orderNumber: String(createdOrder.order_number),
-      customerName: `${customer.firstName} ${customer.lastName}`.trim(),
+      customerName: `${cleanPlainText(customer.firstName)} ${cleanPlainText(customer.lastName)}`.trim(),
       customerPhone: customer.phone,
       customerEmail: hasRealEmail ? customer.email : undefined,
       governorate: customer.governorate,
       area: customer.area,
       addressLine1: shippingAddress.address_1,
       addressLine2: shippingAddress.address_2 || undefined,
-      notes: customer.deliveryNote || undefined,
+      notes: cleanPlainText(customer.deliveryNote) || undefined,
       subtotal,
       shippingFee,
       total,
@@ -544,6 +594,14 @@ export async function POST(request: Request): Promise<NextResponse> {
         await sendCustomerOrderConfirmationEmail(emailPayload);
       } catch (custEmailErr) {
         console.warn("[orders] Customer confirmation email warning:", custEmailErr);
+      }
+    }
+
+    if (lowStockAlerts.length > 0) {
+      try {
+        await sendLowStockAlertEmail(String(createdOrder.order_number), lowStockAlerts);
+      } catch (lowErr) {
+        console.warn("[orders] Low stock email warning:", lowErr);
       }
     }
 

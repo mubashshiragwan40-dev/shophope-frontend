@@ -11,6 +11,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { cleanPlainText } from "@/lib/order-email";
 
 interface OrderItemRecord {
   id?: number;
@@ -62,6 +63,21 @@ interface ProductVariationRecord {
   sale_price: number | string | null;
   stock_qty: number | null;
   image_url: string | null;
+  in_stock?: boolean;
+  published?: boolean;
+}
+
+interface DraftVariantRow {
+  tempId: string;
+  id?: number;
+  name: string;
+  sku: string;
+  regularPrice: string;
+  salePrice: string;
+  stockQty: string;
+  imageUrl: string;
+  inStock: boolean;
+  published: boolean;
 }
 
 interface ProductRecord {
@@ -79,6 +95,10 @@ interface ProductRecord {
   short_description?: string | null;
   description?: string | null;
   tags?: string[];
+  meta?: {
+    upsell_ids?: number[];
+    cross_sell_ids?: number[];
+  } | null;
   variations?: ProductVariationRecord[];
 }
 
@@ -99,17 +119,24 @@ function moneyNum(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function phoneDigits(raw: string | undefined): string {
+  const d = String(raw || "").replace(/\D/g, "");
+  return d.length >= 8 ? d.slice(-8) : d;
+}
+
 function buildWhatsAppLink(order: OrderRecord): string {
   const digits = String(order.customer_phone || "").replace(/\D/g, "");
   const waDigits = /^[569]\d{7}$/.test(digits) ? `965${digits}` : digits;
-  const text = `Hello ${order.customer_name}, regarding your Shop & Hope order #${order.order_number} (KD ${moneyNum(order.total).toFixed(3)}). Could you please share your WhatsApp/Google Maps location pin for delivery?`;
+  const text = `Hello ${cleanPlainText(order.customer_name)}, regarding your Shop & Hope order #${order.order_number} (KD ${moneyNum(order.total).toFixed(3)}). Could you please share your WhatsApp/Google Maps location pin for delivery?`;
   return `https://wa.me/${waDigits}?text=${encodeURIComponent(text)}`;
 }
 
 export default function AdminDashboardPage(): ReactNode {
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [authenticated, setAuthenticated] = useState<boolean>(false);
-  const [tokenInput, setTokenInput] = useState<string>("");
+  const [adminEmail, setAdminEmail] = useState<string>("mubashshiragwan40@gmail.com");
+  const [loginIdentifier, setLoginIdentifier] = useState<string>("mubashshiragwan40@gmail.com");
+  const [passwordInput, setPasswordInput] = useState<string>("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState<boolean>(false);
 
@@ -156,7 +183,7 @@ export default function AdminDashboardPage(): ReactNode {
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [loadingProducts, setLoadingProducts] = useState<boolean>(false);
   const [productSearch, setProductSearch] = useState<string>("");
-  const [productFilter, setProductFilter] = useState<"all" | "out_of_stock" | "hidden">("all");
+  const [productFilter, setProductFilter] = useState<"all" | "low_stock" | "hidden">("all");
 
   // Add Product form state
   const [pName, setPName] = useState<string>("");
@@ -167,12 +194,15 @@ export default function AdminDashboardPage(): ReactNode {
   const [pSalePrice, setPSalePrice] = useState<string>("");
   const [pStock, setPStock] = useState<string>("10");
   const [pGallery, setPGallery] = useState<string[]>([]);
-  const [pVariants, setPVariants] = useState<
-    Array<{ name: string; price: string; stock: string; image: string }>
-  >([]);
+  const [pUpsellIds, setPUpsellIds] = useState<number[]>([]);
+  const [pCrossSellIds, setPCrossSellIds] = useState<number[]>([]);
+  const [pVariants, setPVariants] = useState<DraftVariantRow[]>([]);
   const [vName, setVName] = useState<string>("");
-  const [vPrice, setVPrice] = useState<string>("");
+  const [vSku, setVSku] = useState<string>("");
+  const [vRegPrice, setVRegPrice] = useState<string>("");
+  const [vSalePrice, setVSalePrice] = useState<string>("");
   const [vStock, setVStock] = useState<string>("5");
+  const [vImage, setVImage] = useState<string>("");
   const [savingProduct, setSavingProduct] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
 
@@ -185,9 +215,14 @@ export default function AdminDashboardPage(): ReactNode {
   const [editDesc, setEditDesc] = useState<string>("");
   const [editCategory, setEditCategory] = useState<string>("");
   const [editGallery, setEditGallery] = useState<string[]>([]);
-  const [editVarName, setEditVarName] = useState<string>("");
-  const [editVarPrice, setEditVarPrice] = useState<string>("");
-  const [editVarStock, setEditVarStock] = useState<string>("");
+  const [editUpsellIds, setEditUpsellIds] = useState<number[]>([]);
+  const [editCrossSellIds, setEditCrossSellIds] = useState<number[]>([]);
+  const [editVariantsList, setEditVariantsList] = useState<DraftVariantRow[]>([]);
+  const [editNewVarName, setEditNewVarName] = useState<string>("");
+  const [editNewVarPrice, setEditNewVarPrice] = useState<string>("");
+  const [editNewVarSalePrice, setEditNewVarSalePrice] = useState<string>("");
+  const [editNewVarStock, setEditNewVarStock] = useState<string>("5");
+  const [editNewVarImage, setEditNewVarImage] = useState<string>("");
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
 
   // CSV & R2 Media Hub state
@@ -244,6 +279,10 @@ export default function AdminDashboardPage(): ReactNode {
         const res = await fetch("/api/admin/auth", { cache: "no-store" });
         const data = await res.json();
         setAuthenticated(Boolean(data.authenticated));
+        if (data.adminEmail) {
+          setAdminEmail(String(data.adminEmail));
+          setLoginIdentifier(String(data.adminEmail));
+        }
       } catch {
         setAuthenticated(false);
       } finally {
@@ -266,12 +305,16 @@ export default function AdminDashboardPage(): ReactNode {
       const res = await fetch("/api/admin/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: tokenInput }),
+        body: JSON.stringify({
+          identifier: loginIdentifier,
+          password: passwordInput,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Login failed");
       setAuthenticated(true);
-      setTokenInput("");
+      if (data.adminEmail) setAdminEmail(String(data.adminEmail));
+      setPasswordInput("");
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : "Login failed");
     } finally {
@@ -311,6 +354,27 @@ export default function AdminDashboardPage(): ReactNode {
     }
   };
 
+  // Repeat customer detection by normalized 8-digit phone
+  const phoneOrderCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of orders) {
+      const key = phoneDigits(o.customer_phone);
+      if (key) map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }, [orders]);
+
+  // Low stock items detection (stock_qty <= 2 on product or any variation)
+  const lowStockProducts = useMemo(() => {
+    return products.filter((p) => {
+      const prodLow = p.stock_qty !== null && p.stock_qty <= 2;
+      const varLow = (p.variations || []).some(
+        (v) => v.stock_qty !== null && v.stock_qty <= 2
+      );
+      return prodLow || varLow;
+    });
+  }, [products]);
+
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((o) => {
@@ -321,7 +385,7 @@ export default function AdminDashboardPage(): ReactNode {
       if (!q) return true;
       return (
         String(o.order_number || "").toLowerCase().includes(q) ||
-        String(o.customer_name || "").toLowerCase().includes(q) ||
+        cleanPlainText(o.customer_name).toLowerCase().includes(q) ||
         String(o.customer_phone || "").toLowerCase().includes(q)
       );
     });
@@ -439,7 +503,7 @@ export default function AdminDashboardPage(): ReactNode {
       ["Order #", "Customer", "Phone", "Governorate", "Area", "Address", "Pin URL", "COD (KD)", "Status"],
       ...target.map((o) => [
         o.order_number,
-        o.customer_name,
+        cleanPlainText(o.customer_name),
         o.customer_phone,
         o.shipping_address?.state || "",
         o.shipping_address?.city || "",
@@ -475,7 +539,7 @@ export default function AdminDashboardPage(): ReactNode {
           name: pName,
           sku: pSku || undefined,
           description: pDescription || undefined,
-          short_description: pDescription ? pDescription.slice(0, 140) : undefined,
+          short_description: pDescription ? cleanPlainText(pDescription).slice(0, 140) : undefined,
           regular_price: pRegPrice ? Number(pRegPrice) : null,
           sale_price: pSalePrice ? Number(pSalePrice) : null,
           stock_qty: pStock ? Number(pStock) : null,
@@ -483,23 +547,31 @@ export default function AdminDashboardPage(): ReactNode {
           published: true,
           gallery_images: pGallery,
           tags: pCategory ? [pCategory] : [],
+          upsell_ids: pUpsellIds,
+          cross_sell_ids: pCrossSellIds,
           variations: pVariants.map((v) => ({
             name: v.name,
-            regular_price: v.price ? Number(v.price) : null,
-            stock_qty: v.stock ? Number(v.stock) : null,
-            image_url: v.image || pGallery[0] || null,
+            sku: v.sku || undefined,
+            regular_price: v.regularPrice ? Number(v.regularPrice) : null,
+            sale_price: v.salePrice ? Number(v.salePrice) : null,
+            stock_qty: v.stockQty ? Number(v.stockQty) : null,
+            image_url: v.imageUrl || pGallery[0] || null,
+            in_stock: v.inStock,
+            published: v.published,
           })),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save product");
-      setBannerMsg(`Product "${data.product?.name}" created in Supabase!`);
+      setBannerMsg(`Product "${cleanPlainText(data.product?.name)}" created in Supabase!`);
       setPName("");
       setPSku("");
       setPDescription("");
       setPRegPrice("");
       setPSalePrice("");
       setPGallery([]);
+      setPUpsellIds([]);
+      setPCrossSellIds([]);
       setPVariants([]);
       await loadProducts();
     } catch (err: unknown) {
@@ -511,16 +583,51 @@ export default function AdminDashboardPage(): ReactNode {
 
   const openEditModal = (prod: ProductRecord): void => {
     setEditingProduct(prod);
-    setEditName(prod.name);
+    setEditName(cleanPlainText(prod.name));
     setEditRegPrice(prod.regular_price !== null ? String(prod.regular_price) : "");
     setEditSalePrice(prod.sale_price !== null ? String(prod.sale_price) : "");
     setEditStock(prod.stock_qty !== null ? String(prod.stock_qty) : "");
-    setEditDesc(prod.description || prod.short_description || "");
+    setEditDesc(cleanPlainText(prod.description || prod.short_description || ""));
     setEditCategory(prod.tags?.[0] || "");
-    setEditGallery(prod.gallery_images?.length ? prod.gallery_images : prod.primary_image ? [prod.primary_image] : []);
-    setEditVarName("");
-    setEditVarPrice("");
-    setEditVarStock("");
+
+    const imgs = prod.gallery_images?.length
+      ? [...prod.gallery_images]
+      : prod.primary_image
+        ? [prod.primary_image]
+        : [];
+    if (prod.primary_image && imgs.includes(prod.primary_image)) {
+      const ordered = [
+        prod.primary_image,
+        ...imgs.filter((u) => u !== prod.primary_image),
+      ];
+      setEditGallery(ordered);
+    } else {
+      setEditGallery(imgs);
+    }
+
+    setEditUpsellIds(prod.meta?.upsell_ids || []);
+    setEditCrossSellIds(prod.meta?.cross_sell_ids || []);
+
+    setEditVariantsList(
+      (prod.variations || []).map((v) => ({
+        tempId: `var-${v.id}`,
+        id: v.id,
+        name: cleanPlainText(v.name),
+        sku: v.sku || "",
+        regularPrice: v.regular_price !== null ? String(v.regular_price) : "",
+        salePrice: v.sale_price !== null ? String(v.sale_price) : "",
+        stockQty: v.stock_qty !== null ? String(v.stock_qty) : "",
+        imageUrl: v.image_url || "",
+        inStock: v.in_stock ?? true,
+        published: v.published ?? true,
+      }))
+    );
+
+    setEditNewVarName("");
+    setEditNewVarPrice("");
+    setEditNewVarSalePrice("");
+    setEditNewVarStock("5");
+    setEditNewVarImage("");
   };
 
   const handleSaveEditModal = async (e: FormEvent): Promise<void> => {
@@ -540,21 +647,44 @@ export default function AdminDashboardPage(): ReactNode {
           sale_price: editSalePrice ? Number(editSalePrice) : null,
           stock_qty: editStock ? Number(editStock) : null,
           description: editDesc,
+          tags: editCategory ? [editCategory] : [],
           gallery_images: editGallery,
           primary_image: editGallery[0] || null,
-          newVariation: editVarName.trim()
+          upsell_ids: editUpsellIds,
+          cross_sell_ids: editCrossSellIds,
+          updatedVariations: editVariantsList
+            .filter((v): v is DraftVariantRow & { id: number } => typeof v.id === "number")
+            .map((v) => ({
+              id: v.id,
+              name: v.name,
+              sku: v.sku || undefined,
+              regular_price: v.regularPrice ? Number(v.regularPrice) : null,
+              sale_price: v.salePrice ? Number(v.salePrice) : null,
+              stock_qty: v.stockQty ? Number(v.stockQty) : null,
+              image_url: v.imageUrl || null,
+              in_stock: v.inStock,
+              published: v.published,
+            })),
+          newVariation: editNewVarName.trim()
             ? {
-                name: editVarName.trim(),
-                regular_price: editVarPrice ? Number(editVarPrice) : editRegPrice ? Number(editRegPrice) : null,
-                stock_qty: editVarStock ? Number(editVarStock) : 5,
-                image_url: editGallery[0] || null,
+                name: editNewVarName.trim(),
+                regular_price: editNewVarPrice
+                  ? Number(editNewVarPrice)
+                  : editRegPrice
+                    ? Number(editRegPrice)
+                    : null,
+                sale_price: editNewVarSalePrice ? Number(editNewVarSalePrice) : null,
+                stock_qty: editNewVarStock ? Number(editNewVarStock) : 5,
+                image_url: editNewVarImage || editGallery[0] || null,
+                in_stock: true,
+                published: true,
               }
             : undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save changes");
-      setBannerMsg(`Saved changes for "${editName}" (Category: ${editCategory || "General"}).`);
+      setBannerMsg(`Saved changes for "${cleanPlainText(editName)}".`);
       setEditingProduct(null);
       await loadProducts();
     } catch (err: unknown) {
@@ -586,15 +716,15 @@ export default function AdminDashboardPage(): ReactNode {
       setErrorMsg(data.error || "Failed to update product");
       return;
     }
-    setBannerMsg(`Updated "${prod.name}".`);
+    setBannerMsg(`Updated "${cleanPlainText(prod.name)}".`);
     await loadProducts();
   };
 
   const handleDeleteProduct = async (prod: ProductRecord): Promise<void> => {
-    if (!window.confirm(`Delete "${prod.name}" permanently?`)) return;
+    if (!window.confirm(`Delete "${cleanPlainText(prod.name)}" permanently?`)) return;
     const res = await fetch(`/api/admin/products?id=${prod.id}`, { method: "DELETE" });
     if (res.ok) {
-      setBannerMsg(`Deleted "${prod.name}".`);
+      setBannerMsg(`Deleted "${cleanPlainText(prod.name)}".`);
       await loadProducts();
     }
   };
@@ -602,15 +732,19 @@ export default function AdminDashboardPage(): ReactNode {
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     return products.filter((p) => {
-      if (productFilter === "out_of_stock" && p.in_stock && (p.stock_qty === null || p.stock_qty > 0)) {
-        return false;
+      if (productFilter === "low_stock") {
+        const prodLow = p.stock_qty !== null && p.stock_qty <= 2;
+        const varLow = (p.variations || []).some(
+          (v) => v.stock_qty !== null && v.stock_qty <= 2
+        );
+        if (!prodLow && !varLow) return false;
       }
       if (productFilter === "hidden" && p.published) {
         return false;
       }
       if (!q) return true;
       return (
-        String(p.name || "").toLowerCase().includes(q) ||
+        cleanPlainText(p.name).toLowerCase().includes(q) ||
         String(p.sku || "").toLowerCase().includes(q)
       );
     });
@@ -697,22 +831,45 @@ export default function AdminDashboardPage(): ReactNode {
       <div className="min-h-screen bg-[#f8f9fa] flex items-center justify-center p-4">
         <form
           onSubmit={handleLogin}
+          autoComplete="on"
           className="w-full max-w-md bg-white border border-[#e9ecef] rounded-2xl p-6 shadow-xs space-y-4"
         >
           <p className="text-xs font-bold uppercase tracking-wider text-[#e91e63]">
             Shop &amp; Hope Admin
           </p>
-          <h1 className="text-2xl font-bold text-[#212529]">Secure Session Login</h1>
+          <h1 className="text-2xl font-bold text-[#212529]">Admin Sign In</h1>
           <p className="text-xs text-[#6c757d]">
-            Authenticated via HttpOnly cookie session (never saved in localStorage).
+            Browser password manager friendly · Secured with HttpOnly cookie session.
           </p>
-          <input
-            type="password"
-            value={tokenInput}
-            onChange={(e) => setTokenInput(e.target.value)}
-            placeholder="Enter ADMIN_IMPORT_TOKEN"
-            className="w-full h-11 px-3.5 rounded-xl border border-[#dee2e6] text-sm"
-          />
+          <div>
+            <label htmlFor="admin-email" className="block text-xs font-bold text-[#212529] mb-1">
+              Email or Username
+            </label>
+            <input
+              id="admin-email"
+              name="username"
+              type="email"
+              autoComplete="username"
+              value={loginIdentifier}
+              onChange={(e) => setLoginIdentifier(e.target.value)}
+              className="w-full h-11 px-3.5 rounded-xl border border-[#dee2e6] text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="admin-password" className="block text-xs font-bold text-[#212529] mb-1">
+              Password
+            </label>
+            <input
+              id="admin-password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Enter admin password"
+              className="w-full h-11 px-3.5 rounded-xl border border-[#dee2e6] text-sm"
+            />
+          </div>
           {authError && <p className="text-xs text-[#dc3545]">{authError}</p>}
           <button
             type="submit"
@@ -728,7 +885,7 @@ export default function AdminDashboardPage(): ReactNode {
 
   return (
     <div className="min-h-screen bg-[#f8f9fa] py-6 sm:py-10">
-      {/* Thermal 4x6 Print View */}
+      {/* Thermal 4x6 COD Label Print View */}
       {printOrders.length > 0 && (
         <div className="hidden print:block bg-white text-black">
           {printOrders.map((po) => (
@@ -741,8 +898,8 @@ export default function AdminDashboardPage(): ReactNode {
                   <span className="font-extrabold text-base">SHOP &amp; HOPE KUWAIT</span>
                   <span className="font-mono font-bold text-sm">#{po.order_number}</span>
                 </div>
-                <div className="mt-2 text-xs">
-                  <p><strong>Customer:</strong> {po.customer_name}</p>
+                <div className="mt-2 text-xs space-y-0.5">
+                  <p><strong>Customer:</strong> {cleanPlainText(po.customer_name)}</p>
                   <p><strong>Phone:</strong> {po.customer_phone}</p>
                   <p><strong>Gov / Area:</strong> {po.shipping_address?.state} - {po.shipping_address?.city}</p>
                   <p><strong>Address:</strong> {po.shipping_address?.address_1}</p>
@@ -753,12 +910,12 @@ export default function AdminDashboardPage(): ReactNode {
                 <div className="mt-2 border-t border-black pt-1 text-xs">
                   <strong>Items:</strong>
                   {(po.items || []).map((it, i) => (
-                    <div key={i}>{it.name} × {it.quantity}</div>
+                    <div key={i}>{cleanPlainText(it.name)} × {it.quantity}</div>
                   ))}
                 </div>
               </div>
               <div className="border-t-2 border-black pt-2 flex justify-between items-center">
-                <span className="text-xs font-mono">QR/CODE: {po.order_number}</span>
+                <span className="text-xs font-mono">COD SLIP: {po.order_number}</span>
                 <span className="text-lg font-extrabold">COD: KD {moneyNum(po.total).toFixed(3)}</span>
               </div>
             </div>
@@ -771,7 +928,7 @@ export default function AdminDashboardPage(): ReactNode {
         <div className="bg-white rounded-2xl border border-[#e9ecef] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-[#e91e63]">
-              Shop &amp; Hope Operations Console
+              Shop &amp; Hope Operations Console ({adminEmail})
             </p>
             <h1 className="text-2xl font-bold text-[#212529]">Orders, Courier &amp; Catalog Admin</h1>
           </div>
@@ -812,6 +969,26 @@ export default function AdminDashboardPage(): ReactNode {
             </button>
           </div>
         </div>
+
+        {/* Low Stock Alert Banner (Stock <= 2) */}
+        {lowStockProducts.length > 0 && (
+          <div className="p-4 rounded-2xl bg-[#fff5f5] border border-[#feb2b2] flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs sm:text-sm text-[#c53030]">
+              <strong className="font-extrabold">Low Stock Alert:</strong>{" "}
+              {lowStockProducts.length} product(s)/variant(s) have stock ≤ 2.
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("products");
+                setProductFilter("low_stock");
+              }}
+              className="h-9 px-4 rounded-xl bg-[#c53030] text-white text-xs font-bold uppercase"
+            >
+              Filter Low Stock ({lowStockProducts.length})
+            </button>
+          </div>
+        )}
 
         {/* 4 Overview Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1042,13 +1219,14 @@ export default function AdminDashboardPage(): ReactNode {
             <div className="space-y-4">
               {filteredOrders.map((ord) => {
                 const checked = selectedOrderIds.includes(ord.id);
+                const isRepeatCustomer = (phoneOrderCounts.get(phoneDigits(ord.customer_phone)) || 0) > 1;
                 return (
                   <div
                     key={ord.id}
                     className="bg-white border border-[#e9ecef] rounded-2xl p-5 space-y-3"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -1058,14 +1236,17 @@ export default function AdminDashboardPage(): ReactNode {
                             )
                           }
                         />
-                        <div>
-                          <span className="font-mono font-bold text-sm text-[#212529]">
-                            #{ord.order_number}
+                        <span className="font-mono font-bold text-sm text-[#212529]">
+                          #{ord.order_number}
+                        </span>
+                        <span className="text-sm font-semibold text-[#495057]">
+                          {cleanPlainText(ord.customer_name)} ({ord.customer_phone})
+                        </span>
+                        {isRepeatCustomer && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#e8f5ee] text-[#198754] text-[11px] font-bold">
+                            Repeat Customer
                           </span>
-                          <span className="ml-2 text-sm font-semibold text-[#495057]">
-                            {ord.customer_name} ({ord.customer_phone})
-                          </span>
-                        </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-extrabold text-[#e91e63]">
@@ -1093,14 +1274,13 @@ export default function AdminDashboardPage(): ReactNode {
                       {ord.shipping_address?.address_1}
                     </p>
 
-                    {/* Order Items Preview */}
                     {(ord.items || []).length > 0 && (
                       <div className="bg-[#f8f9fa] rounded-xl p-3 text-xs space-y-1">
                         <p className="font-bold text-[#212529]">Ordered Items:</p>
                         {(ord.items || []).map((item, idx) => (
                           <div key={idx} className="flex justify-between text-[#495057]">
                             <span>
-                              {item.name} {item.sku ? `(${item.sku})` : ""} × {item.quantity}
+                              {cleanPlainText(item.name)} {item.sku ? `(${item.sku})` : ""} × {item.quantity}
                             </span>
                             <span className="font-semibold">
                               KD {moneyNum(item.line_total).toFixed(3)}
@@ -1155,7 +1335,7 @@ export default function AdminDashboardPage(): ReactNode {
           </div>
         )}
 
-        {/* TAB 2: PRODUCTS, VARIANTS & MULTI-IMAGE GALLERY */}
+        {/* TAB 2: PRODUCTS, VARIANTS & UPSELL/CROSS-SELL */}
         {activeTab === "products" && (
           <div className="space-y-6">
             <form
@@ -1163,7 +1343,7 @@ export default function AdminDashboardPage(): ReactNode {
               className="bg-white border border-[#e9ecef] rounded-2xl p-5 space-y-4"
             >
               <h2 className="text-lg font-bold text-[#212529]">
-                Add Product + Variants + R2 Gallery
+                Add Product + Per-Variant Pricing/Stock + Upsell/Cross-Sell
               </h2>
               <div className="grid sm:grid-cols-4 gap-3">
                 <div className="sm:col-span-2">
@@ -1248,12 +1428,58 @@ export default function AdminDashboardPage(): ReactNode {
                     Product Description
                   </label>
                   <textarea
-                    rows={2}
+                    rows={3}
                     placeholder="Write fabric, size, or usage details..."
                     value={pDescription}
                     onChange={(e) => setPDescription(e.target.value)}
                     className="w-full p-3 rounded-lg border border-[#dee2e6] text-sm"
                   />
+                </div>
+              </div>
+
+              {/* Upsell & Cross-Sell Selection */}
+              <div className="grid sm:grid-cols-2 gap-3 bg-[#f8f9fa] rounded-xl p-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
+                    Upsell Products (Frequently Bought Together)
+                  </label>
+                  <select
+                    multiple
+                    value={pUpsellIds.map(String)}
+                    onChange={(e) =>
+                      setPUpsellIds(
+                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
+                      )
+                    }
+                    className="w-full h-24 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                  >
+                    {products.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {cleanPlainText(item.name)} ({item.sku})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
+                    Cross-Sell Products (Complete the Look)
+                  </label>
+                  <select
+                    multiple
+                    value={pCrossSellIds.map(String)}
+                    onChange={(e) =>
+                      setPCrossSellIds(
+                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
+                      )
+                    }
+                    className="w-full h-24 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                  >
+                    {products.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {cleanPlainText(item.name)} ({item.sku})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -1285,14 +1511,14 @@ export default function AdminDashboardPage(): ReactNode {
                   className="mt-2 text-xs"
                 />
                 {pGallery.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-2 justify-center">
+                  <div className="mt-3 flex flex-wrap gap-3 justify-center">
                     {pGallery.map((url, idx) => (
-                      <div key={idx} className="relative">
+                      <div key={idx} className="relative bg-white p-1.5 rounded-lg border">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={url}
                           alt={`Gallery ${idx + 1}`}
-                          className="w-16 h-16 object-cover rounded-lg border"
+                          className="w-16 h-16 object-cover rounded"
                         />
                         <button
                           type="button"
@@ -1303,18 +1529,32 @@ export default function AdminDashboardPage(): ReactNode {
                         >
                           ×
                         </button>
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPGallery((prev) => [
+                                url,
+                                ...prev.filter((_, i) => i !== idx),
+                              ])
+                            }
+                            className="mt-1 block w-full text-[10px] font-bold text-[#e91e63]"
+                          >
+                            Set Cover
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
                 )}
               </div>
 
-              {/* Variant Builder with labels */}
-              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2">
+              {/* Per-Variant Builder */}
+              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-3">
                 <p className="text-xs font-bold text-[#212529]">
-                  Add Size / Color Variants (optional)
+                  Add Size / Color Variants (Each Variant has Price, Sale, Stock, Image &amp; Status)
                 </p>
-                <div className="flex flex-wrap items-end gap-2">
+                <div className="grid sm:grid-cols-6 gap-2 items-end">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-[#6c757d] mb-1">
                       Size / Color
@@ -1323,32 +1563,56 @@ export default function AdminDashboardPage(): ReactNode {
                       placeholder="e.g. Red - L"
                       value={vName}
                       onChange={(e) => setVName(e.target.value)}
-                      className="h-9 px-3 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                      className="w-full h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-[#6c757d] mb-1">
-                      Price KD
+                      Reg Price KD
                     </label>
                     <input
                       type="number"
                       step="0.001"
-                      placeholder="Price KD"
-                      value={vPrice}
-                      onChange={(e) => setVPrice(e.target.value)}
-                      className="h-9 px-3 rounded-lg border border-[#dee2e6] bg-white text-xs w-28"
+                      placeholder="Reg KD"
+                      value={vRegPrice}
+                      onChange={(e) => setVRegPrice(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-[#6c757d] mb-1">
-                      Stock
+                      Sale Price KD
+                    </label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      placeholder="Sale KD"
+                      value={vSalePrice}
+                      onChange={(e) => setVSalePrice(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[#6c757d] mb-1">
+                      Stock Qty
                     </label>
                     <input
                       type="number"
                       placeholder="Stock"
                       value={vStock}
                       onChange={(e) => setVStock(e.target.value)}
-                      className="h-9 px-3 rounded-lg border border-[#dee2e6] bg-white text-xs w-24"
+                      className="w-full h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[#6c757d] mb-1">
+                      Variant Image URL
+                    </label>
+                    <input
+                      placeholder="https://..."
+                      value={vImage}
+                      onChange={(e) => setVImage(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
                     />
                   </div>
                   <button
@@ -1357,24 +1621,47 @@ export default function AdminDashboardPage(): ReactNode {
                       if (!vName.trim()) return;
                       setPVariants((prev) => [
                         ...prev,
-                        { name: vName.trim(), price: vPrice, stock: vStock, image: pGallery[0] || "" },
+                        {
+                          tempId: `draft-${Date.now()}-${prev.length}`,
+                          name: vName.trim(),
+                          sku: vSku.trim(),
+                          regularPrice: vRegPrice || pRegPrice,
+                          salePrice: vSalePrice || pSalePrice,
+                          stockQty: vStock || "5",
+                          imageUrl: vImage.trim() || pGallery[0] || "",
+                          inStock: true,
+                          published: true,
+                        },
                       ]);
                       setVName("");
+                      setVSku("");
+                      setVImage("");
                     }}
                     className="h-9 px-3 rounded-lg bg-[#212529] text-white text-xs font-bold"
                   >
                     + Add Variant
                   </button>
                 </div>
+
                 {pVariants.length > 0 && (
-                  <div className="flex flex-wrap gap-2 pt-1">
+                  <div className="space-y-1.5 pt-1">
                     {pVariants.map((v, i) => (
-                      <span
-                        key={i}
-                        className="text-xs bg-white border border-[#dee2e6] px-2.5 py-1 rounded-lg"
+                      <div
+                        key={v.tempId}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white border border-[#dee2e6] px-3 py-2 rounded-lg"
                       >
-                        {v.name} · KD {v.price || pRegPrice || "0"} · Qty {v.stock}
-                      </span>
+                        <span>
+                          <strong>{v.name}</strong> · Reg KD {v.regularPrice || "0"} · Sale KD{" "}
+                          {v.salePrice || "—"} · Stock {v.stockQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPVariants((prev) => prev.filter((_, idx) => idx !== i))}
+                          className="text-[#c53030] font-bold"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -1405,12 +1692,12 @@ export default function AdminDashboardPage(): ReactNode {
                   <select
                     value={productFilter}
                     onChange={(e) =>
-                      setProductFilter(e.target.value as "all" | "out_of_stock" | "hidden")
+                      setProductFilter(e.target.value as "all" | "low_stock" | "hidden")
                     }
                     className="h-9 px-3 rounded-lg border border-[#dee2e6] text-xs bg-white"
                   >
                     <option value="all">All Products</option>
-                    <option value="out_of_stock">Out of Stock</option>
+                    <option value="low_stock">Low / Out of Stock (≤ 2)</option>
                     <option value="hidden">Hidden / Unpublished</option>
                   </select>
                   <button
@@ -1434,14 +1721,16 @@ export default function AdminDashboardPage(): ReactNode {
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={prod.primary_image}
-                          alt={prod.name}
+                          alt={cleanPlainText(prod.name)}
                           className="w-12 h-12 rounded-lg object-cover border shrink-0"
                         />
                       ) : (
                         <div className="w-12 h-12 rounded-lg bg-[#f1f3f5] shrink-0" />
                       )}
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#212529] truncate">{prod.name}</p>
+                        <p className="text-sm font-bold text-[#212529] truncate">
+                          {cleanPlainText(prod.name)}
+                        </p>
                         <p className="text-xs text-[#6c757d] truncate">
                           SKU: {prod.sku} · Reg: KD {moneyNum(prod.regular_price).toFixed(3)} · Sale:{" "}
                           {prod.sale_price ? `KD ${moneyNum(prod.sale_price).toFixed(3)}` : "—"} ·
@@ -1579,11 +1868,11 @@ export default function AdminDashboardPage(): ReactNode {
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
             <form
               onSubmit={handleSaveEditModal}
-              className="w-full max-w-2xl bg-white rounded-2xl p-6 space-y-4 shadow-xl my-8"
+              className="w-full max-w-3xl bg-white rounded-2xl p-6 space-y-4 shadow-xl my-8 max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-[#e9ecef] pb-3">
                 <h2 className="text-lg font-bold text-[#212529]">
-                  Edit Product: {editingProduct.name}
+                  Edit Product: {cleanPlainText(editingProduct.name)}
                 </h2>
                 <button
                   type="button"
@@ -1664,10 +1953,60 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Gallery Images in Modal */}
+              {/* Upsell & Cross-Sell in Edit Modal */}
+              <div className="grid sm:grid-cols-2 gap-3 bg-[#f8f9fa] rounded-xl p-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
+                    Upsell Products
+                  </label>
+                  <select
+                    multiple
+                    value={editUpsellIds.map(String)}
+                    onChange={(e) =>
+                      setEditUpsellIds(
+                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
+                      )
+                    }
+                    className="w-full h-20 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                  >
+                    {products
+                      .filter((p) => p.id !== editingProduct.id)
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {cleanPlainText(item.name)} ({item.sku})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#212529] mb-1">
+                    Cross-Sell Products
+                  </label>
+                  <select
+                    multiple
+                    value={editCrossSellIds.map(String)}
+                    onChange={(e) =>
+                      setEditCrossSellIds(
+                        Array.from(e.target.selectedOptions).map((opt) => Number(opt.value))
+                      )
+                    }
+                    className="w-full h-20 p-2 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                  >
+                    {products
+                      .filter((p) => p.id !== editingProduct.id)
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {cleanPlainText(item.name)} ({item.sku})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Gallery Images with Set Main Cover & Delete */}
               <div>
                 <label className="block text-[11px] font-bold uppercase text-[#495057] mb-1">
-                  Gallery Images
+                  Gallery Images (First image is Main Cover)
                 </label>
                 <input
                   type="file"
@@ -1681,11 +2020,11 @@ export default function AdminDashboardPage(): ReactNode {
                   }}
                   className="text-xs mb-2"
                 />
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-3">
                   {editGallery.map((url, idx) => (
-                    <div key={idx} className="relative">
+                    <div key={idx} className="relative bg-[#f8f9fa] p-1.5 rounded-lg border">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={url} alt="" className="w-14 h-14 rounded-lg object-cover border" />
+                      <img src={url} alt="" className="w-16 h-16 rounded object-cover" />
                       <button
                         type="button"
                         onClick={() => setEditGallery((prev) => prev.filter((_, i) => i !== idx))}
@@ -1693,37 +2032,169 @@ export default function AdminDashboardPage(): ReactNode {
                       >
                         ×
                       </button>
+                      <div className="mt-1 text-center">
+                        {idx === 0 ? (
+                          <span className="text-[10px] font-bold text-[#198754]">Main Cover</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditGallery((prev) => [
+                                url,
+                                ...prev.filter((_, i) => i !== idx),
+                              ])
+                            }
+                            className="text-[10px] font-bold text-[#e91e63]"
+                          >
+                            Set Cover
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Existing & New Variant in Modal */}
-              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2">
+              {/* Existing Variants Per-Variant Controls */}
+              <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2.5">
                 <p className="text-xs font-bold text-[#212529]">
-                  Variants ({editingProduct.variations?.length || 0}) — Add New Variant:
+                  Variants ({editVariantsList.length}) — Price, Sale, Stock, Image, Stock Status &amp; Visibility
                 </p>
-                <div className="flex flex-wrap gap-2">
+                {editVariantsList.map((ev, idx) => (
+                  <div
+                    key={ev.tempId}
+                    className="bg-white border border-[#dee2e6] rounded-lg p-2.5 grid sm:grid-cols-6 gap-2 items-center text-xs"
+                  >
+                    <input
+                      value={ev.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditVariantsList((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, name: val } : row))
+                        );
+                      }}
+                      className="h-8 px-2 rounded border border-[#dee2e6] font-semibold"
+                    />
+                    <input
+                      type="number"
+                      step="0.001"
+                      placeholder="Reg KD"
+                      value={ev.regularPrice}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditVariantsList((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, regularPrice: val } : row))
+                        );
+                      }}
+                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                    />
+                    <input
+                      type="number"
+                      step="0.001"
+                      placeholder="Sale KD"
+                      value={ev.salePrice}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditVariantsList((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, salePrice: val } : row))
+                        );
+                      }}
+                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                    />
+                    <input
+                      type="number"
+                      placeholder="Stock"
+                      value={ev.stockQty}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditVariantsList((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, stockQty: val } : row))
+                        );
+                      }}
+                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                    />
+                    <input
+                      placeholder="Image URL"
+                      value={ev.imageUrl}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditVariantsList((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, imageUrl: val } : row))
+                        );
+                      }}
+                      className="h-8 px-2 rounded border border-[#dee2e6]"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditVariantsList((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, inStock: !row.inStock } : row
+                            )
+                          )
+                        }
+                        className={`px-2 py-1 rounded text-[10px] font-bold ${
+                          ev.inStock ? "bg-[#e8f5ee] text-[#198754]" : "bg-[#f8d7da] text-[#842029]"
+                        }`}
+                      >
+                        {ev.inStock ? "In Stock" : "Out"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditVariantsList((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, published: !row.published } : row
+                            )
+                          )
+                        }
+                        className={`px-2 py-1 rounded text-[10px] font-bold ${
+                          ev.published ? "bg-[#e7f1ff] text-[#0d6efd]" : "bg-[#f1f3f5] text-[#6c757d]"
+                        }`}
+                      >
+                        {ev.published ? "Visible" : "Hidden"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {/* Add New Variant inside Edit Modal */}
+                <div className="pt-2 border-t border-[#e9ecef] grid sm:grid-cols-5 gap-2">
                   <input
-                    placeholder="Variant Name (e.g. Black - XL)"
-                    value={editVarName}
-                    onChange={(e) => setEditVarName(e.target.value)}
-                    className="h-9 px-3 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                    placeholder="New Variant (e.g. Black - XL)"
+                    value={editNewVarName}
+                    onChange={(e) => setEditNewVarName(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
                   />
                   <input
                     type="number"
                     step="0.001"
-                    placeholder="Price KD"
-                    value={editVarPrice}
-                    onChange={(e) => setEditVarPrice(e.target.value)}
-                    className="h-9 px-3 rounded-lg border border-[#dee2e6] bg-white text-xs w-24"
+                    placeholder="Reg Price KD"
+                    value={editNewVarPrice}
+                    onChange={(e) => setEditNewVarPrice(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                  />
+                  <input
+                    type="number"
+                    step="0.001"
+                    placeholder="Sale Price KD"
+                    value={editNewVarSalePrice}
+                    onChange={(e) => setEditNewVarSalePrice(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
                   />
                   <input
                     type="number"
                     placeholder="Stock"
-                    value={editVarStock}
-                    onChange={(e) => setEditVarStock(e.target.value)}
-                    className="h-9 px-3 rounded-lg border border-[#dee2e6] bg-white text-xs w-20"
+                    value={editNewVarStock}
+                    onChange={(e) => setEditNewVarStock(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
+                  />
+                  <input
+                    placeholder="Variant Image URL"
+                    value={editNewVarImage}
+                    onChange={(e) => setEditNewVarImage(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-[#dee2e6] bg-white text-xs"
                   />
                 </div>
               </div>

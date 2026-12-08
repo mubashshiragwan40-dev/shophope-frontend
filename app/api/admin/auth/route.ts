@@ -3,7 +3,13 @@ import { NextResponse } from "next/server";
 
 const COOKIE_NAME = "shophope_admin_session";
 
-function readToken(request: Request): string {
+function getExpectedCredentials(): { email: string; password: string } {
+  const email = (process.env.ADMIN_EMAIL || "mubashshiragwan40@gmail.com").trim().toLowerCase();
+  const password = (process.env.ADMIN_PASSWORD || process.env.ADMIN_IMPORT_TOKEN || "").trim();
+  return { email, password };
+}
+
+function readCookieToken(request: Request): string {
   const cookieHeader = request.headers.get("cookie") || "";
   for (const part of cookieHeader.split(";")) {
     const idx = part.indexOf("=");
@@ -15,27 +21,48 @@ function readToken(request: Request): string {
 }
 
 export async function GET(request: Request): Promise<NextResponse> {
-  const secret = process.env.ADMIN_IMPORT_TOKEN || "";
-  const current = readToken(request);
-  const authenticated = Boolean(secret && current && current === secret);
-  return NextResponse.json({ authenticated });
+  const { email, password } = getExpectedCredentials();
+  const current = readCookieToken(request);
+  const authenticated = Boolean(password && current && current === password);
+  return NextResponse.json({
+    authenticated,
+    adminEmail: authenticated ? email : undefined,
+  });
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const secret = process.env.ADMIN_IMPORT_TOKEN || "";
-  if (!secret) {
-    return NextResponse.json({ error: "ADMIN_IMPORT_TOKEN is not configured." }, { status: 500 });
+  const { email: expectedEmail, password: expectedPassword } = getExpectedCredentials();
+  if (!expectedPassword) {
+    return NextResponse.json(
+      { error: "ADMIN_PASSWORD or ADMIN_IMPORT_TOKEN is not configured on server." },
+      { status: 500 }
+    );
   }
 
-  const body = (await request.json().catch(() => ({}))) as { token?: string };
-  const token = String(body.token || "").trim();
+  const body = (await request.json().catch(() => ({}))) as {
+    identifier?: string;
+    email?: string;
+    password?: string;
+    token?: string;
+  };
 
-  if (!token || token !== secret) {
-    return NextResponse.json({ error: "Invalid admin token." }, { status: 401 });
+  const identifier = String(body.identifier ?? body.email ?? "").trim().toLowerCase();
+  const secretInput = String(body.password ?? body.token ?? "").trim();
+
+  const validIdentifier =
+    !identifier ||
+    identifier === expectedEmail ||
+    identifier === expectedEmail.split("@")[0];
+
+  if (!secretInput || secretInput !== expectedPassword || !validIdentifier) {
+    return NextResponse.json(
+      { error: "Invalid email/username or password." },
+      { status: 401 }
+    );
   }
 
-  const res = NextResponse.json({ authenticated: true });
-  res.cookies.set(COOKIE_NAME, encodeURIComponent(token), {
+  const res = NextResponse.json({ authenticated: true, adminEmail: expectedEmail });
+  res.cookies.set(COOKIE_NAME, encodeURIComponent(secretInput), {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
