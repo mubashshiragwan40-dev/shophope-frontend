@@ -162,8 +162,8 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
       const itemsHtml = (po.items || [])
         .map((it) => {
           const itemTitle = escapeLabelHtml(cleanPlainText(it.name));
-          const skuPart = it.sku ? ` <span class="sku">(${escapeLabelHtml(it.sku)})</span>` : "";
-          return `<div class="item-row"><span class="item-name">${itemTitle}${skuPart}</span><strong class="item-qty">× ${Number(it.quantity || 1)}</strong></div>`;
+          const skuPart = it.sku ? ` <span class="sku">[${escapeLabelHtml(it.sku)}]</span>` : "";
+          return `<div class="item-row"><span class="item-name">${itemTitle}${skuPart}</span><strong class="item-qty">×${Number(it.quantity || 1)}</strong></div>`;
         })
         .join("");
 
@@ -171,27 +171,29 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
 
       return `
         <section class="label-sheet${pageBreakClass}">
-          <header class="label-header">
-            <div class="store-name">Shop &amp; Hope Kuwait</div>
-            <div class="store-phone">+965 99429456</div>
-          </header>
+          <div>
+            <header class="label-header">
+              <div class="store-name">Shop &amp; Hope Kuwait</div>
+              <div class="store-phone">+965 99429456</div>
+            </header>
 
-          <div class="order-banner">
-            <span class="order-tag">ORDER NUMBER</span>
-            <span class="order-num">#${escapeLabelHtml(po.order_number)}</span>
-          </div>
+            <div class="order-banner">
+              <span class="order-tag">ORDER #</span>
+              <span class="order-num">#${escapeLabelHtml(po.order_number)}</span>
+            </div>
 
-          <div class="customer-box">
-            <div><strong>Customer:</strong> ${escapeLabelHtml(cleanPlainText(po.customer_name))}</div>
-            <div><strong>Phone:</strong> ${escapeLabelHtml(po.customer_phone)}</div>
-            <div><strong>Gov / Area:</strong> ${escapeLabelHtml(addr.state || "-")} — ${escapeLabelHtml(addr.city || "-")}</div>
-            <div><strong>Address:</strong> ${escapeLabelHtml(addr.address_1 || "")}${addr.address_2 ? `, ${escapeLabelHtml(addr.address_2)}` : ""}</div>
-            ${addr.location_pin_url ? `<div class="pin-line"><strong>Pin:</strong> ${escapeLabelHtml(addr.location_pin_url)}</div>` : ""}
-          </div>
+            <div class="customer-box">
+              <div><strong>Customer:</strong> ${escapeLabelHtml(cleanPlainText(po.customer_name))}</div>
+              <div><strong>Phone:</strong> ${escapeLabelHtml(po.customer_phone)}</div>
+              <div><strong>Gov / Area:</strong> ${escapeLabelHtml(addr.state || "-")} — ${escapeLabelHtml(addr.city || "-")}</div>
+              <div><strong>Address:</strong> ${escapeLabelHtml(addr.address_1 || "")}${addr.address_2 ? `, ${escapeLabelHtml(addr.address_2)}` : ""}</div>
+              ${addr.location_pin_url ? `<div class="pin-line"><strong>Pin:</strong> ${escapeLabelHtml(addr.location_pin_url)}</div>` : ""}
+            </div>
 
-          <div class="items-box">
-            <div class="items-title">Items</div>
-            ${itemsHtml || `<div class="item-row">Order #${escapeLabelHtml(po.order_number)}</div>`}
+            <div class="items-box">
+              <div class="items-title">Items (${(po.items || []).reduce((acc, r) => acc + Number(r.quantity || 1), 0)})</div>
+              ${itemsHtml || `<div class="item-row">Order #${escapeLabelHtml(po.order_number)}</div>`}
+            </div>
           </div>
 
           <footer class="cod-box">
@@ -211,41 +213,44 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
   <style>
     * { box-sizing: border-box; }
     @page { size: 4in 6in; margin: 0; }
-    body {
+    html, body {
       margin: 0;
-      padding: 12px;
+      padding: 0;
       background: #f1f5f9;
       font-family: Arial, Helvetica, sans-serif;
       color: #111827;
     }
     .label-sheet {
       width: 4in;
-      min-height: 5.8in;
-      margin: 0 auto 16px;
+      height: 6in;
+      margin: 0 auto;
       padding: 12px;
       background: #ffffff;
-      border: 2px solid #111827;
+      border: 1.5px solid #111827;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 8px;
+      gap: 5px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      overflow: hidden;
     }
     .label-header {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      border-bottom: 2px solid #111827;
-      padding-bottom: 6px;
+      border-bottom: 1.5px solid #111827;
+      padding-bottom: 4px;
       gap: 6px;
     }
     .store-name {
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 800;
       white-space: normal;
       word-break: break-word;
     }
     .store-phone {
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 700;
       white-space: nowrap;
     }
@@ -255,43 +260,44 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
       align-items: center;
       background: #111827;
       color: #ffffff;
-      padding: 7px 10px;
+      padding: 5px 8px;
       border-radius: 4px;
+      margin-top: 5px;
     }
     .order-tag {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 700;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.05em;
     }
     .order-num {
-      font-size: 17px;
+      font-size: 15px;
       font-weight: 900;
       font-family: monospace;
       white-space: normal;
       word-break: break-word;
     }
     .customer-box {
-      font-size: 11.5px;
-      line-height: 1.42;
-      border-bottom: 1.5px dashed #374151;
-      padding-bottom: 8px;
+      font-size: 10px;
+      line-height: 1.32;
+      border-bottom: 1px dashed #374151;
+      padding: 5px 0;
       white-space: normal;
       word-break: break-word;
     }
-    .customer-box > div { margin-bottom: 3px; }
-    .pin-line { font-size: 10.5px; word-break: break-all; }
+    .customer-box > div { margin-bottom: 2px; }
+    .pin-line { font-size: 9.5px; word-break: break-all; }
     .items-box {
-      flex: 1;
-      font-size: 11px;
-      line-height: 1.38;
+      font-size: 10px;
+      line-height: 1.25;
+      padding-top: 4px;
       white-space: normal;
       word-break: break-word;
     }
     .items-title {
       font-weight: 800;
       text-transform: uppercase;
-      font-size: 10.5px;
-      margin-bottom: 4px;
+      font-size: 9.5px;
+      margin-bottom: 3px;
       border-bottom: 1px solid #d1d5db;
       padding-bottom: 2px;
     }
@@ -299,43 +305,51 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 8px;
-      padding: 3px 0;
+      gap: 6px;
+      padding: 1.5px 0;
       border-bottom: 1px dotted #e5e7eb;
     }
     .item-name {
       flex: 1;
+      font-size: 10px;
+      line-height: 1.22;
       white-space: normal;
       word-break: break-word;
     }
-    .sku { color: #4b5563; font-size: 10px; }
-    .item-qty { white-space: nowrap; }
+    .sku { color: #4b5563; font-size: 9px; }
+    .item-qty { white-space: nowrap; font-size: 10px; }
     .cod-box {
       border: 2px solid #111827;
       background: #f9fafb;
-      padding: 8px 10px;
+      padding: 6px 8px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       border-radius: 4px;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .cod-label {
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 800;
       letter-spacing: 0.04em;
     }
     .cod-amount {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 900;
       white-space: nowrap;
     }
     @media print {
-      body { background: #ffffff; padding: 0; }
+      @page { size: 4in 6in; margin: 0; }
+      html, body { background: #ffffff; padding: 0; margin: 0; }
       .label-sheet {
-        margin: 0 auto;
+        margin: 0;
         width: 4in;
-        min-height: 5.8in;
-        border: 2px solid #000000;
+        height: 6in;
+        padding: 12px;
+        border: 1.5px solid #000000;
+        break-inside: avoid;
+        page-break-inside: avoid;
       }
       .page-break { break-after: page; page-break-after: always; }
     }
