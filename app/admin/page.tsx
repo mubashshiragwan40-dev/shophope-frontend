@@ -124,11 +124,218 @@ function phoneDigits(raw: string | undefined): string {
   return d.length >= 8 ? d.slice(-8) : d;
 }
 
+function escapeLabelHtml(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function buildWhatsAppLink(order: OrderRecord): string {
   const digits = String(order.customer_phone || "").replace(/\D/g, "");
   const waDigits = /^[569]\d{7}$/.test(digits) ? `965${digits}` : digits;
   const text = `Hello ${cleanPlainText(order.customer_name)}, regarding your Shop & Hope order #${order.order_number} (KD ${moneyNum(order.total).toFixed(3)}). Could you please share your WhatsApp/Google Maps location pin for delivery?`;
   return `https://wa.me/${waDigits}?text=${encodeURIComponent(text)}`;
+}
+
+function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
+  const cardsHtml = list
+    .map((po, index) => {
+      const addr = po.shipping_address || {};
+      const itemsHtml = (po.items || [])
+        .map((it) => {
+          const itemTitle = escapeLabelHtml(cleanPlainText(it.name));
+          const skuPart = it.sku ? ` <span class="sku">(${escapeLabelHtml(it.sku)})</span>` : "";
+          return `<div class="item-row"><span class="item-name">${itemTitle}${skuPart}</span><strong class="item-qty">× ${Number(it.quantity || 1)}</strong></div>`;
+        })
+        .join("");
+
+      const pageBreakClass = index < list.length - 1 ? " page-break" : "";
+
+      return `
+        <section class="label-sheet${pageBreakClass}">
+          <header class="label-header">
+            <div class="store-name">Shop &amp; Hope Kuwait</div>
+            <div class="store-phone">+965 99429456</div>
+          </header>
+
+          <div class="order-banner">
+            <span class="order-tag">ORDER NUMBER</span>
+            <span class="order-num">#${escapeLabelHtml(po.order_number)}</span>
+          </div>
+
+          <div class="customer-box">
+            <div><strong>Customer:</strong> ${escapeLabelHtml(cleanPlainText(po.customer_name))}</div>
+            <div><strong>Phone:</strong> ${escapeLabelHtml(po.customer_phone)}</div>
+            <div><strong>Gov / Area:</strong> ${escapeLabelHtml(addr.state || "-")} — ${escapeLabelHtml(addr.city || "-")}</div>
+            <div><strong>Address:</strong> ${escapeLabelHtml(addr.address_1 || "")}${addr.address_2 ? `, ${escapeLabelHtml(addr.address_2)}` : ""}</div>
+            ${addr.location_pin_url ? `<div class="pin-line"><strong>Pin:</strong> ${escapeLabelHtml(addr.location_pin_url)}</div>` : ""}
+          </div>
+
+          <div class="items-box">
+            <div class="items-title">Items</div>
+            ${itemsHtml || `<div class="item-row">Order #${escapeLabelHtml(po.order_number)}</div>`}
+          </div>
+
+          <footer class="cod-box">
+            <span class="cod-label">CASH ON DELIVERY</span>
+            <span class="cod-amount">COD: KD ${moneyNum(po.total).toFixed(3)}</span>
+          </footer>
+        </section>
+      `;
+    })
+    .join("");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Shipping Labels — Shop &amp; Hope Kuwait</title>
+  <style>
+    * { box-sizing: border-box; }
+    @page { size: 4in 6in; margin: 0; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: #f1f5f9;
+      font-family: Arial, Helvetica, sans-serif;
+      color: #111827;
+    }
+    .label-sheet {
+      width: 4in;
+      min-height: 5.8in;
+      margin: 0 auto 16px;
+      padding: 12px;
+      background: #ffffff;
+      border: 2px solid #111827;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .label-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 2px solid #111827;
+      padding-bottom: 6px;
+      gap: 6px;
+    }
+    .store-name {
+      font-size: 13px;
+      font-weight: 800;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .store-phone {
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .order-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #111827;
+      color: #ffffff;
+      padding: 7px 10px;
+      border-radius: 4px;
+    }
+    .order-tag {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+    }
+    .order-num {
+      font-size: 17px;
+      font-weight: 900;
+      font-family: monospace;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .customer-box {
+      font-size: 11.5px;
+      line-height: 1.42;
+      border-bottom: 1.5px dashed #374151;
+      padding-bottom: 8px;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .customer-box > div { margin-bottom: 3px; }
+    .pin-line { font-size: 10.5px; word-break: break-all; }
+    .items-box {
+      flex: 1;
+      font-size: 11px;
+      line-height: 1.38;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .items-title {
+      font-weight: 800;
+      text-transform: uppercase;
+      font-size: 10.5px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid #d1d5db;
+      padding-bottom: 2px;
+    }
+    .item-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 3px 0;
+      border-bottom: 1px dotted #e5e7eb;
+    }
+    .item-name {
+      flex: 1;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .sku { color: #4b5563; font-size: 10px; }
+    .item-qty { white-space: nowrap; }
+    .cod-box {
+      border: 2px solid #111827;
+      background: #f9fafb;
+      padding: 8px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-radius: 4px;
+    }
+    .cod-label {
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    .cod-amount {
+      font-size: 16px;
+      font-weight: 900;
+      white-space: nowrap;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .label-sheet {
+        margin: 0 auto;
+        width: 4in;
+        min-height: 5.8in;
+        border: 2px solid #000000;
+      }
+      .page-break { break-after: page; page-break-after: always; }
+    }
+  </style>
+</head>
+<body>
+  ${cardsHtml}
+  <script>
+    window.addEventListener("load", function () {
+      setTimeout(function () {
+        window.print();
+      }, 150);
+    });
+  </script>
+</body>
+</html>`;
 }
 
 export default function AdminDashboardPage(): ReactNode {
@@ -155,7 +362,6 @@ export default function AdminDashboardPage(): ReactNode {
   });
   const [loadingOrders, setLoadingOrders] = useState<boolean>(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
-  const [printOrders, setPrintOrders] = useState<OrderRecord[]>([]);
   const [pinDrafts, setPinDrafts] = useState<Record<number, string>>({});
   const [statusDrafts, setStatusDrafts] = useState<Record<number, string>>({});
   const [orderSearch, setOrderSearch] = useState<string>("");
@@ -354,7 +560,6 @@ export default function AdminDashboardPage(): ReactNode {
     }
   };
 
-  // Repeat customer detection by normalized 8-digit phone
   const phoneOrderCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of orders) {
@@ -364,7 +569,6 @@ export default function AdminDashboardPage(): ReactNode {
     return map;
   }, [orders]);
 
-  // Low stock items detection (stock_qty <= 2 on product or any variation)
   const lowStockProducts = useMemo(() => {
     return products.filter((p) => {
       const prodLow = p.stock_qty !== null && p.stock_qty <= 2;
@@ -487,10 +691,16 @@ export default function AdminDashboardPage(): ReactNode {
 
   const triggerPrintLabels = (list: OrderRecord[]): void => {
     if (list.length === 0) return;
-    setPrintOrders(list);
-    setTimeout(() => {
-      window.print();
-    }, 150);
+    setErrorMsg(null);
+    const popup = window.open("", "_blank", "width=460,height=680,scrollbars=yes");
+    if (!popup) {
+      setErrorMsg("Popup blocked by browser. Please allow popups for shophope.online to print labels.");
+      return;
+    }
+    popup.document.open();
+    popup.document.write(buildThermalLabelsPopupHtml(list));
+    popup.document.close();
+    popup.focus();
   };
 
   const exportDriverManifestCsv = (): void => {
@@ -885,45 +1095,7 @@ export default function AdminDashboardPage(): ReactNode {
 
   return (
     <div className="min-h-screen bg-[#f8f9fa] py-6 sm:py-10">
-      {/* Thermal 4x6 COD Label Print View */}
-      {printOrders.length > 0 && (
-        <div className="hidden print:block bg-white text-black">
-          {printOrders.map((po) => (
-            <div
-              key={po.id}
-              className="w-[4in] h-144 border-2 border-black p-4 mb-4 flex flex-col justify-between break-after-page"
-            >
-              <div>
-                <div className="flex justify-between items-center border-b-2 border-black pb-2">
-                  <span className="font-extrabold text-base">SHOP &amp; HOPE KUWAIT</span>
-                  <span className="font-mono font-bold text-sm">#{po.order_number}</span>
-                </div>
-                <div className="mt-2 text-xs space-y-0.5">
-                  <p><strong>Customer:</strong> {cleanPlainText(po.customer_name)}</p>
-                  <p><strong>Phone:</strong> {po.customer_phone}</p>
-                  <p><strong>Gov / Area:</strong> {po.shipping_address?.state} - {po.shipping_address?.city}</p>
-                  <p><strong>Address:</strong> {po.shipping_address?.address_1}</p>
-                  {po.shipping_address?.location_pin_url && (
-                    <p className="truncate"><strong>Pin:</strong> {po.shipping_address.location_pin_url}</p>
-                  )}
-                </div>
-                <div className="mt-2 border-t border-black pt-1 text-xs">
-                  <strong>Items:</strong>
-                  {(po.items || []).map((it, i) => (
-                    <div key={i}>{cleanPlainText(it.name)} × {it.quantity}</div>
-                  ))}
-                </div>
-              </div>
-              <div className="border-t-2 border-black pt-2 flex justify-between items-center">
-                <span className="text-xs font-mono">COD SLIP: {po.order_number}</span>
-                <span className="text-lg font-extrabold">COD: KD {moneyNum(po.total).toFixed(3)}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6 print:hidden">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
         {/* Header */}
         <div className="bg-white rounded-2xl border border-[#e9ecef] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -1278,11 +1450,11 @@ export default function AdminDashboardPage(): ReactNode {
                       <div className="bg-[#f8f9fa] rounded-xl p-3 text-xs space-y-1">
                         <p className="font-bold text-[#212529]">Ordered Items:</p>
                         {(ord.items || []).map((item, idx) => (
-                          <div key={idx} className="flex justify-between text-[#495057]">
-                            <span>
+                          <div key={idx} className="flex justify-between gap-2 text-[#495057]">
+                            <span className="wrap-break-word">
                               {cleanPlainText(item.name)} {item.sku ? `(${item.sku})` : ""} × {item.quantity}
                             </span>
-                            <span className="font-semibold">
+                            <span className="font-semibold shrink-0">
                               KD {moneyNum(item.line_total).toFixed(3)}
                             </span>
                           </div>
