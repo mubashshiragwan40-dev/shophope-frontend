@@ -11,6 +11,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import JSZip from "jszip";
 import { cleanPlainText } from "@/lib/order-email";
 
 interface OrderItemRecord {
@@ -110,9 +111,21 @@ interface ImportResult {
   variationsImported: number;
 }
 
+interface BulkUploadMappingRow {
+  id: string;
+  originalFilename: string;
+  baseKey: string;
+  r2Url: string;
+  status: "uploaded" | "error";
+  error?: string;
+  matchedProduct?: string;
+}
+
 const SAMPLE_CSV = `Type,SKU,Name,Published,Is featured?,Short description,Description,In stock?,Stock,Regular price,Sale price,Categories,Images,Attribute 1 name,Attribute 1 value(s)
 simple,SH-ABAYA-01,Classic Black Abaya,1,1,Soft crepe abaya,Full length modest abaya for Kuwait weather,1,25,14.500,11.900,Abayas > Modest Wear,https://cdn.shophope.online/products/abaya-1.webp,Size,"S, M, L, XL"
 variation,SH-ABAYA-01-M,Classic Black Abaya - M,1,0,,,1,10,14.500,11.900,Abayas > Modest Wear,https://cdn.shophope.online/products/abaya-1.webp,Size,M`;
+
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
 function moneyNum(v: unknown): number {
   const n = typeof v === "number" ? v : parseFloat(String(v ?? "0"));
@@ -122,6 +135,23 @@ function moneyNum(v: unknown): number {
 function phoneDigits(raw: string | undefined): string {
   const d = String(raw || "").replace(/\D/g, "");
   return d.length >= 8 ? d.slice(-8) : d;
+}
+
+function normalizeMatchKey(raw: string): string {
+  return raw
+    .replace(/^.*[\\/]/, "")
+    .replace(/\.[^/.]+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+function guessMimeFromName(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".avif")) return "image/avif";
+  return "image/jpeg";
 }
 
 function extractVariantLabel(rawName: string | null | undefined, parentName?: string): string {
@@ -547,14 +577,17 @@ export default function AdminDashboardPage(): ReactNode {
   const [editNewVarImage, setEditNewVarImage] = useState<string>("");
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
 
-  // CSV & R2 Media Hub state
+  // CSV & Bulk R2 Media Hub state
   const [csvText, setCsvText] = useState<string>("");
   const [fileName, setFileName] = useState<string>("");
   const [importing, setImporting] = useState<boolean>(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [uploadingImg, setUploadingImg] = useState<boolean>(false);
-  const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkRows, setBulkRows] = useState<BulkUploadMappingRow[]>([]);
+  const [bulkDragActive, setBulkDragActive] = useState<boolean>(false);
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
+  const [autoMatching, setAutoMatching] = useState<boolean>(false);
 
   const loadOrders = useCallback(async (): Promise<void> => {
     setLoadingOrders(true);
@@ -651,21 +684,24 @@ export default function AdminDashboardPage(): ReactNode {
     setProducts([]);
   };
 
+  const uploadSingleFileToR2 = async (file: File): Promise<string> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("folder", "products");
+    const res = await fetch("/api/media/upload", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Upload failed for ${file.name}`);
+    return String(data.url);
+  };
+
   const uploadGalleryFiles = async (files: FileList | File[]): Promise<string[]> => {
     const urls: string[] = [];
     setUploadingImg(true);
     setErrorMsg(null);
-    setCopiedUrl(false);
     try {
       for (const file of Array.from(files)) {
-        const fd = new FormData();
-        fd.append("file", file);
-        fd.append("folder", "products");
-        const res = await fetch("/api/media/upload", { method: "POST", body: fd });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Image upload failed");
-        urls.push(String(data.url));
-        setUploadedUrl(String(data.url));
+        const url = await uploadSingleFileToR2(file);
+        urls.push(url);
       }
       return urls;
     } catch (err: unknown) {
@@ -673,6 +709,253 @@ export default function AdminDashboardPage(): ReactNode {
       return urls;
     } finally {
       setUploadingImg(false);
+    }
+  };
+
+  // Extract images from direct files, folders, and .zip archives, then upload to WebP + R2
+  const handleBulkMediaInput = async (incomingFiles: FileList | File[]): Promise<void> => {
+    const rawList = Array.from(incomingFiles);
+    if (rawList.length === 0) return;
+
+    setUploadingImg(true);
+    setErrorMsg(null);
+    setBannerMsg(null);
+
+    try {
+      const extractedImages: File[] = [];
+
+      for (const item of rawList) {
+        if (item.name.toLowerCase().endsWith(".zip")) {
+          const zip = await JSZip.loadAsync(item);
+          const entries = Object.values(zip.files);
+          for (const entry of entries) {
+            if (entry.dir) continue;
+            if (entry.name.startsWith("__MACOSX/") || entry.name.split("/").pop()?.startsWith(".")) {
+              continue;
+            }
+            if (!IMAGE_EXT_REGEX.test(entry.name)) continue;
+
+            const cleanName = entry.name.split("/").pop() || entry.name;
+            const blob = await entry.async("blob");
+            const imgFile = new File([blob], cleanName, {
+              type: guessMimeFromName(cleanName),
+            });
+            extractedImages.push(imgFile);
+          }
+        } else if (
+          IMAGE_EXT_REGEX.test(item.name) ||
+          String(item.type || "").startsWith("image/")
+        ) {
+          if (!item.name.startsWith(".")) {
+            extractedImages.push(item);
+          }
+        }
+      }
+
+      if (extractedImages.length === 0) {
+        setErrorMsg("No JPG, PNG, or WebP images found in the selected files/folder/ZIP.");
+        return;
+      }
+
+      setBulkProgress({ done: 0, total: extractedImages.length });
+
+      // Upload in parallel batches of 4 for fast throughput without overloading server
+      const CONCURRENCY = 4;
+      let completed = 0;
+
+      for (let i = 0; i < extractedImages.length; i += CONCURRENCY) {
+        const batch = extractedImages.slice(i, i + CONCURRENCY);
+        const batchResults = await Promise.all(
+          batch.map(async (file, bIdx): Promise<BulkUploadMappingRow> => {
+            const cleanFilename = file.name.replace(/^.*[\\/]/, "");
+            try {
+              const url = await uploadSingleFileToR2(file);
+              return {
+                id: `${Date.now()}-${i + bIdx}-${cleanFilename}`,
+                originalFilename: cleanFilename,
+                baseKey: normalizeMatchKey(cleanFilename),
+                r2Url: url,
+                status: "uploaded",
+              };
+            } catch (err: unknown) {
+              return {
+                id: `${Date.now()}-${i + bIdx}-${cleanFilename}`,
+                originalFilename: cleanFilename,
+                baseKey: normalizeMatchKey(cleanFilename),
+                r2Url: "",
+                status: "error",
+                error: err instanceof Error ? err.message : "Upload failed",
+              };
+            } finally {
+              completed += 1;
+              setBulkProgress({ done: completed, total: extractedImages.length });
+            }
+          })
+        );
+
+        setBulkRows((prev) => [...batchResults, ...prev]);
+      }
+
+      setBannerMsg(`Processed ${extractedImages.length} image(s) into WebP & uploaded to Cloudflare R2!`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Bulk upload failed.");
+    } finally {
+      setUploadingImg(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleDownloadMappingCsv = (): void => {
+    const validRows = bulkRows.filter((r) => r.status === "uploaded" && r.r2Url);
+    if (validRows.length === 0) return;
+
+    const csvLines = [
+      ["Filename", "SKU / Base Name", "R2 WebP URL", "Matched Catalog Item"],
+      ...validRows.map((r) => [
+        r.originalFilename,
+        r.baseKey,
+        r.r2Url,
+        r.matchedProduct || "",
+      ]),
+    ];
+
+    const csvContent = csvLines
+      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `shophope-r2-url-mapping-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAutoMatchSkuToCatalog = async (): Promise<void> => {
+    const validRows = bulkRows.filter((r) => r.status === "uploaded" && r.r2Url);
+    if (validRows.length === 0) return;
+
+    setAutoMatching(true);
+    setErrorMsg(null);
+    setBannerMsg(null);
+
+    try {
+      // Build lookup map: normalized base filename -> array of R2 URLs (supports SKU-1, SKU-2 or exact SKU)
+      const urlMap = new Map<string, string[]>();
+      for (const r of validRows) {
+        const keys = new Set<string>([r.baseKey]);
+        // Also strip trailing -1, _1, (1) suffixes so "SH-ABAYA-01-1.png" matches SKU "SH-ABAYA-01"
+        const strippedSuffix = r.baseKey.replace(/[-_](\d+)$/, "").replace(/\s*\(\d+\)$/, "").trim();
+        if (strippedSuffix) keys.add(strippedSuffix);
+
+        for (const k of keys) {
+          const list = urlMap.get(k) || [];
+          if (!list.includes(r.r2Url)) list.push(r.r2Url);
+          urlMap.set(k, list);
+        }
+      }
+
+      let matchedCount = 0;
+      const matchedSummaryByRowId = new Map<string, string>();
+
+      for (const prod of products) {
+        const prodSkuKey = normalizeMatchKey(prod.sku || "");
+        const prodNameKey = normalizeMatchKey(cleanPlainText(prod.name));
+        const prodUrls =
+          (prodSkuKey && urlMap.get(prodSkuKey)) ||
+          (prodNameKey && urlMap.get(prodNameKey)) ||
+          [];
+
+        const updatedVariations: Array<{
+          id: number;
+          name: string;
+          sku?: string;
+          regular_price: number | null;
+          sale_price: number | null;
+          stock_qty: number | null;
+          image_url: string | null;
+          in_stock: boolean;
+          published: boolean;
+        }> = [];
+
+        let variantMatched = false;
+
+        for (const v of prod.variations || []) {
+          const vSkuKey = normalizeMatchKey(v.sku || "");
+          const vUrls = (vSkuKey && urlMap.get(vSkuKey)) || [];
+          if (vUrls.length > 0) {
+            variantMatched = true;
+            updatedVariations.push({
+              id: v.id,
+              name: extractVariantLabel(v.name, prod.name) || v.name,
+              sku: v.sku || undefined,
+              regular_price: v.regular_price !== null ? Number(v.regular_price) : null,
+              sale_price: v.sale_price !== null ? Number(v.sale_price) : null,
+              stock_qty: v.stock_qty !== null ? Number(v.stock_qty) : null,
+              image_url: vUrls[0],
+              in_stock: v.in_stock ?? true,
+              published: v.published ?? true,
+            });
+            for (const r of validRows) {
+              if (vUrls.includes(r.r2Url)) {
+                matchedSummaryByRowId.set(r.id, `Variant: ${v.sku || v.name}`);
+              }
+            }
+          }
+        }
+
+        if (prodUrls.length > 0 || variantMatched) {
+          const mergedGallery =
+            prodUrls.length > 0
+              ? Array.from(new Set([...prodUrls, ...(prod.gallery_images || [])]))
+              : prod.gallery_images || [];
+
+          const res = await fetch("/api/admin/products", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: prod.id,
+              ...(prodUrls.length > 0
+                ? {
+                    primary_image: prodUrls[0],
+                    gallery_images: mergedGallery,
+                  }
+                : {}),
+              ...(updatedVariations.length > 0 ? { updatedVariations } : {}),
+            }),
+          });
+
+          if (res.ok) {
+            matchedCount += 1;
+            for (const r of validRows) {
+              if (prodUrls.includes(r.r2Url)) {
+                matchedSummaryByRowId.set(r.id, `Product: ${prod.sku} (${cleanPlainText(prod.name)})`);
+              }
+            }
+          }
+        }
+      }
+
+      setBulkRows((prev) =>
+        prev.map((row) => ({
+          ...row,
+          matchedProduct: matchedSummaryByRowId.get(row.id) || row.matchedProduct,
+        }))
+      );
+
+      if (matchedCount > 0) {
+        setBannerMsg(`Auto-matched & attached R2 images to ${matchedCount} product(s)/variant(s) in catalog!`);
+        await loadProducts();
+      } else {
+        setBannerMsg(
+          "No matching SKUs found in existing products. Rename your Canva files to match product SKUs (e.g. SH-ABAYA-01.png) or download the URL Mapping CSV."
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Auto-match SKU failed.");
+    } finally {
+      setAutoMatching(false);
     }
   };
 
@@ -1130,13 +1413,14 @@ export default function AdminDashboardPage(): ReactNode {
     }
   };
 
-  const handleCopyUploadedUrl = async (): Promise<void> => {
-    if (!uploadedUrl) return;
+  const handleCopyRowUrl = async (row: BulkUploadMappingRow): Promise<void> => {
+    if (!row.r2Url) return;
     try {
-      await navigator.clipboard.writeText(uploadedUrl);
-      setCopiedUrl(true);
+      await navigator.clipboard.writeText(row.r2Url);
+      setCopiedRowId(row.id);
+      setTimeout(() => setCopiedRowId((prev) => (prev === row.id ? null : prev)), 1800);
     } catch {
-      setCopiedUrl(false);
+      setCopiedRowId(null);
     }
   };
 
@@ -2058,9 +2342,10 @@ export default function AdminDashboardPage(): ReactNode {
           </div>
         )}
 
-        {/* TAB 3: BULK CSV & R2 MEDIA HUB */}
+        {/* TAB 3: BULK CSV & BULK R2 MEDIA HUB */}
         {activeTab === "csv" && (
           <div className="space-y-6">
+            {/* Bulk CSV Importer */}
             <form
               onSubmit={handleImportSubmit}
               className="bg-white rounded-2xl border border-[#e9ecef] p-6 space-y-5"
@@ -2106,32 +2391,205 @@ export default function AdminDashboardPage(): ReactNode {
               )}
             </form>
 
-            <div className="bg-white rounded-2xl border border-[#e9ecef] p-6 space-y-4">
-              <h2 className="text-lg font-bold text-[#212529] border-b border-[#e9ecef] pb-3">
-                Instant WebP + Cloudflare R2 Image Uploader
-              </h2>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={async (e) => {
-                  if (e.target.files?.length) await uploadGalleryFiles(e.target.files);
-                }}
-                disabled={uploadingImg}
-                className="block w-full text-sm text-[#495057] file:mr-4 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:uppercase file:bg-[#212529] file:text-white hover:file:bg-[#e91e63] cursor-pointer"
-              />
-              {uploadingImg && (
-                <p className="text-xs text-[#6c757d]">Compressing to WebP &amp; uploading to R2...</p>
-              )}
-              {uploadedUrl && (
-                <div className="p-3.5 rounded-xl bg-[#f8f9fa] border border-[#e9ecef] flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-[#c2185b] font-mono break-all flex-1">{uploadedUrl}</span>
+            {/* Bulk Multi-Image + Folder + .ZIP to WebP + Cloudflare R2 Uploader */}
+            <div className="bg-white rounded-2xl border border-[#e9ecef] p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e9ecef] pb-3">
+                <div>
+                  <h2 className="text-lg font-bold text-[#212529]">
+                    Bulk Multi-Image / Folder / .ZIP → WebP + Cloudflare R2 Uploader
+                  </h2>
+                  <p className="text-xs text-[#6c757d] mt-0.5">
+                    Select 50–100 JPG/PNG files, an entire folder, or a Canva .zip archive. Every image auto-compresses to WebP on R2.
+                  </p>
+                </div>
+                {bulkRows.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => void handleCopyUploadedUrl()}
-                    className="h-8 px-3 rounded-lg bg-[#212529] text-white font-bold shrink-0"
+                    onClick={() => setBulkRows([])}
+                    className="h-8 px-3 rounded-lg border border-[#dee2e6] text-xs font-bold text-[#6c757d]"
                   >
-                    {copiedUrl ? "Copied!" : "Copy URL"}
+                    Clear List ({bulkRows.length})
                   </button>
+                )}
+              </div>
+
+              {/* Drag & Drop Zone + Multi-File / Folder / ZIP Selectors */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setBulkDragActive(true);
+                }}
+                onDragLeave={() => setBulkDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setBulkDragActive(false);
+                  if (e.dataTransfer.files?.length) {
+                    void handleBulkMediaInput(e.dataTransfer.files);
+                  }
+                }}
+                className={`border-2 border-dashed rounded-2xl p-6 text-center transition-colors ${
+                  bulkDragActive
+                    ? "border-[#e91e63] bg-[#fff5f8]"
+                    : "border-[#dee2e6] bg-[#f8f9fa]"
+                }`}
+              >
+                <p className="text-sm font-bold text-[#212529]">
+                  Drag &amp; drop multiple JPG/PNG images or a Canva .zip file here
+                </p>
+                <p className="text-xs text-[#6c757d] mt-1">
+                  Tip: Name files after your Product SKU (e.g. <code className="text-[#c2185b]">SH-ABAYA-01.png</code>) for 1-click Auto-Match.
+                </p>
+
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+                  <label className="h-10 px-4 rounded-xl bg-[#212529] hover:bg-[#e91e63] text-white text-xs font-bold uppercase inline-flex items-center cursor-pointer transition-colors">
+                    <span>Select Files / .ZIP</span>
+                    <input
+                      type="file"
+                      accept="image/*,.zip,application/zip,application/x-zip-compressed"
+                      multiple
+                      disabled={uploadingImg}
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          void handleBulkMediaInput(e.target.files);
+                          e.target.value = "";
+                        }
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <label className="h-10 px-4 rounded-xl border border-[#212529] bg-white hover:bg-[#f1f3f5] text-[#212529] text-xs font-bold uppercase inline-flex items-center cursor-pointer transition-colors">
+                    <span>Select Entire Folder</span>
+                    <input
+                      type="file"
+                      multiple
+                      disabled={uploadingImg}
+                      // @ts-expect-error webkitdirectory is supported by Chromium/Edge/Firefox
+                      webkitdirectory="true"
+                      directory="true"
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          void handleBulkMediaInput(e.target.files);
+                          e.target.value = "";
+                        }
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {uploadingImg && bulkProgress && (
+                  <div className="mt-4 max-w-md mx-auto space-y-1.5">
+                    <div className="flex justify-between text-xs font-bold text-[#e91e63]">
+                      <span>Compressing to WebP &amp; uploading to R2...</span>
+                      <span>
+                        {bulkProgress.done} / {bulkProgress.total}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-[#e9ecef] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#e91e63] transition-all duration-200"
+                        style={{
+                          width: `${Math.round((bulkProgress.done / bulkProgress.total) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Action Buttons + Filename -> R2 URL Mapping Table */}
+              {bulkRows.length > 0 && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-[#f8f9fa] border border-[#dee2e6] rounded-xl p-3.5">
+                    <p className="text-xs font-bold text-[#212529]">
+                      Uploaded Ready: {bulkRows.filter((r) => r.status === "uploaded").length} /{" "}
+                      {bulkRows.length}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadMappingCsv}
+                        className="h-9 px-4 rounded-xl bg-[#212529] hover:bg-[#343a40] text-white text-xs font-bold uppercase"
+                      >
+                        Download URL Mapping CSV
+                      </button>
+                      <button
+                        type="button"
+                        disabled={autoMatching}
+                        onClick={() => void handleAutoMatchSkuToCatalog()}
+                        className="h-9 px-4 rounded-xl bg-[#e91e63] hover:bg-[#c2185b] disabled:opacity-50 text-white text-xs font-bold uppercase"
+                      >
+                        {autoMatching ? "Matching SKUs..." : "Auto-Match SKU to Products"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border border-[#e9ecef] rounded-xl overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-[#f8f9fa] border-b border-[#e9ecef] text-[10px] font-bold uppercase text-[#6c757d]">
+                          <th className="py-2.5 px-3">Preview</th>
+                          <th className="py-2.5 px-3">Original Filename</th>
+                          <th className="py-2.5 px-3">Cloudflare R2 WebP URL</th>
+                          <th className="py-2.5 px-3">Catalog Match</th>
+                          <th className="py-2.5 px-3 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#e9ecef]">
+                        {bulkRows.map((row) => (
+                          <tr key={row.id} className="hover:bg-[#f8f9fa]">
+                            <td className="py-2 px-3">
+                              {row.r2Url ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={row.r2Url}
+                                  alt={row.originalFilename}
+                                  className="w-10 h-10 rounded object-cover border border-[#dee2e6]"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded bg-[#fff5f5] border border-[#feb2b2] flex items-center justify-center text-[10px] font-bold text-[#c53030]">
+                                  ERR
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-[#212529]">
+                              {row.originalFilename}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[#c2185b] break-all max-w-md">
+                              {row.status === "uploaded" ? (
+                                row.r2Url
+                              ) : (
+                                <span className="text-[#c53030] font-sans">
+                                  {row.error || "Upload failed"}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3">
+                              {row.matchedProduct ? (
+                                <span className="px-2 py-0.5 rounded-full bg-[#e8f5ee] text-[#198754] font-bold">
+                                  {row.matchedProduct}
+                                </span>
+                              ) : (
+                                <span className="text-[#6c757d]">—</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              {row.r2Url && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyRowUrl(row)}
+                                  className="h-7 px-2.5 rounded-lg bg-[#212529] text-white text-[11px] font-bold whitespace-nowrap"
+                                >
+                                  {copiedRowId === row.id ? "Copied!" : "Copy URL"}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>

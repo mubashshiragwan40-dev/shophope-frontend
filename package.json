@@ -11,6 +11,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1185.0",
     "@supabase/supabase-js": "^2.120.0",
+    "jszip": "^3.10.2",
     "next": "^16.4.6",
     "oauth-1.0a": "^2.2.6",
     "react": "19.3.0",
