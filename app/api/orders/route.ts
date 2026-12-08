@@ -57,7 +57,7 @@ interface DbVariationLookup {
   image_url: string | null;
 }
 
-const CHECKOUT_SOURCE_URL: string = "https://www.shophope.online/checkout";
+const CHECKOUT_SOURCE_URL: string = "https://shophope.online";
 const MAX_LINES: number = 50;
 const MIN_QUANTITY: number = 1;
 const MAX_QUANTITY: number = 50;
@@ -510,6 +510,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           unit_price: item.unit_price,
           line_total: item.line_total,
           sku: item.sku,
+          image_url: item.image_url,
         })),
       });
     } catch (emailErr) {

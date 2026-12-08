@@ -5,6 +5,7 @@ interface OrderEmailItem {
   unit_price: number;
   line_total: number;
   sku?: string | null;
+  image_url?: string | null;
 }
 
 interface NewOrderEmailPayload {
@@ -47,11 +48,25 @@ export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Pro
     .map(
       (item) => `
         <tr>
-          <td style="padding:8px;border-bottom:1px solid #e9ecef;">
-            ${escapeHtml(item.name)}${item.sku ? ` <small style="color:#6c757d;">(${escapeHtml(item.sku)})</small>` : ""}
+          <td style="padding:10px 8px;border-bottom:1px solid #e9ecef;">
+            <table cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                ${
+                  item.image_url
+                    ? `<td style="padding-right:10px;vertical-align:top;">
+                        <img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" width="56" height="56" style="width:56px;height:56px;object-fit:cover;border-radius:6px;border:1px solid #dee2e6;display:block;" />
+                      </td>`
+                    : ""
+                }
+                <td style="vertical-align:middle;">
+                  <div style="font-weight:600;color:#212529;">${escapeHtml(item.name)}</div>
+                  ${item.sku ? `<div style="font-size:12px;color:#6c757d;margin-top:2px;">(${escapeHtml(item.sku)})</div>` : ""}
+                </td>
+              </tr>
+            </table>
           </td>
-          <td style="padding:8px;border-bottom:1px solid #e9ecef;text-align:center;">${item.quantity}</td>
-          <td style="padding:8px;border-bottom:1px solid #e9ecef;text-align:right;">KD ${item.line_total.toFixed(3)}</td>
+          <td style="padding:10px 8px;border-bottom:1px solid #e9ecef;text-align:center;vertical-align:middle;">×${item.quantity}</td>
+          <td style="padding:10px 8px;border-bottom:1px solid #e9ecef;text-align:right;vertical-align:middle;white-space:nowrap;">KD ${item.line_total.toFixed(3)}</td>
         </tr>`
     )
     .join("");
