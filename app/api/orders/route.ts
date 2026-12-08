@@ -4,7 +4,10 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { normalizeKuwaitPhone, validateCheckoutCustomer } from "@/lib/checkout-validation";
 import { sendWhatsAppOrderConfirmation } from "@/lib/whatsapp";
 import { sendPurchaseConversionsApi } from "@/lib/meta-capi";
-import { sendNewOrderAdminEmail } from "@/lib/order-email";
+import {
+  sendCustomerOrderConfirmationEmail,
+  sendNewOrderAdminEmail,
+} from "@/lib/order-email";
 import {
   DELIVERY_FEE_KD,
   type CreateOrderResponse,
@@ -163,6 +166,10 @@ function readIdempotencyKey(request: Request): string | null {
   return /^[A-Za-z0-9_-]{8,100}$/.test(key) ? key : null;
 }
 
+function buildRefTag(idempotencyKey: string): string {
+  return `Ref:${idempotencyKey.slice(0, 12)}`;
+}
+
 function generateShortOrderNumber(): string {
   const fourDigits = Date.now().toString().slice(-4);
   const twoDigits = Math.floor(10 + Math.random() * 90);
@@ -230,6 +237,25 @@ export async function POST(request: Request): Promise<NextResponse> {
     const supabase = getSupabaseAdmin();
 
     const idempotencyKey: string | null = readIdempotencyKey(request);
+    const refTag: string | null = idempotencyKey ? buildRefTag(idempotencyKey) : null;
+
+    if (refTag) {
+      const { data: existingOrder } = await supabase
+        .from("orders")
+        .select("id, order_number, customer_email, customer_phone")
+        .ilike("notes", `%${refTag}%`)
+        .maybeSingle();
+
+      if (existingOrder) {
+        const reply: CreateOrderResponse = {
+          orderId: Number(existingOrder.id),
+          orderNumber: String(existingOrder.order_number),
+          email: existingOrder.customer_email ?? customer.email,
+          phone: existingOrder.customer_phone ?? customer.phone,
+        };
+        return NextResponse.json(reply, { status: 200 });
+      }
+    }
 
     const numericIds = Array.from(
       new Set(
@@ -400,7 +426,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const noteWithRef: string = [
       customer.deliveryNote?.trim() || "",
-      idempotencyKey ? `Ref:${idempotencyKey.slice(0, 12)}` : "",
+      refTag || "",
     ]
       .filter(Boolean)
       .join(" | ");
@@ -484,31 +510,41 @@ export async function POST(request: Request): Promise<NextResponse> {
       console.warn("[orders] WhatsApp notification warning:", waErr);
     }
 
+    const emailPayload = {
+      orderNumber: String(createdOrder.order_number),
+      customerName: `${customer.firstName} ${customer.lastName}`.trim(),
+      customerPhone: customer.phone,
+      customerEmail: hasRealEmail ? customer.email : undefined,
+      governorate: customer.governorate,
+      area: customer.area,
+      addressLine1: shippingAddress.address_1,
+      addressLine2: shippingAddress.address_2 || undefined,
+      notes: customer.deliveryNote || undefined,
+      subtotal,
+      shippingFee,
+      total,
+      items: orderItemsToInsert.map((item) => ({
+        name: item.name,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        line_total: item.line_total,
+        sku: item.sku,
+        image_url: item.image_url,
+      })),
+    };
+
     try {
-      await sendNewOrderAdminEmail({
-        orderNumber: String(createdOrder.order_number),
-        customerName: `${customer.firstName} ${customer.lastName}`.trim(),
-        customerPhone: customer.phone,
-        customerEmail: hasRealEmail ? customer.email : undefined,
-        governorate: customer.governorate,
-        area: customer.area,
-        addressLine1: shippingAddress.address_1,
-        addressLine2: shippingAddress.address_2 || undefined,
-        notes: customer.deliveryNote || undefined,
-        subtotal,
-        shippingFee,
-        total,
-        items: orderItemsToInsert.map((item) => ({
-          name: item.name,
-          quantity: item.quantity,
-          unit_price: item.unit_price,
-          line_total: item.line_total,
-          sku: item.sku,
-          image_url: item.image_url,
-        })),
-      });
+      await sendNewOrderAdminEmail(emailPayload);
     } catch (emailErr) {
       console.warn("[orders] Admin email notification warning:", emailErr);
+    }
+
+    if (hasRealEmail) {
+      try {
+        await sendCustomerOrderConfirmationEmail(emailPayload);
+      } catch (custEmailErr) {
+        console.warn("[orders] Customer confirmation email warning:", custEmailErr);
+      }
     }
 
     const reply: CreateOrderResponse = {

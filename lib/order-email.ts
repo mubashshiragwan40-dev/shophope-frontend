@@ -24,6 +24,8 @@ interface NewOrderEmailPayload {
   items: OrderEmailItem[];
 }
 
+const ORDER_TRACK_URL = "https://www.shophope.online/orders";
+
 function decodeHtmlEntities(text: string): string {
   return text
     .replace(/&amp;/gi, "&")
@@ -41,46 +43,39 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function buildWhatsAppAskLocationUrl(phone: string, orderNumber: string, customerName: string): string | null {
+function isDeliverableCustomerEmail(email?: string): boolean {
+  if (!email) return false;
+  const trimmed = email.trim().toLowerCase();
+  if (!trimmed || trimmed.endsWith("@no-reply.shophope.online")) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+}
+
+function normalizeWaPhoneDigits(phone: string): string {
   const digits = phone.replace(/\D/g, "");
-  if (!digits) return null;
+  if (!digits) return "";
+  if (digits.startsWith("00965") && digits.length === 13) return digits.slice(2);
+  if (digits.startsWith("965") && digits.length === 11) return digits;
+  if (/^[569]\d{7}$/.test(digits)) return `965${digits}`;
+  return digits;
+}
+
+function buildWhatsAppAskLocationUrl(
+  phone: string,
+  orderNumber: string,
+  customerName: string
+): string | null {
+  const waDigits = normalizeWaPhoneDigits(phone);
+  if (!waDigits) return null;
 
   const cleanOrder = decodeHtmlEntities(orderNumber).trim();
   const cleanName = decodeHtmlEntities(customerName).trim();
   const message = `Hello ${cleanName || "Customer"}, thank you for your order #${cleanOrder} at Shop & Hope. Could you please share your exact WhatsApp/Google Maps location pin for delivery?`;
 
-  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+  return `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`;
 }
 
-export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const toEmail = (process.env.ORDER_NOTIFY_EMAIL || "mubashshiragwan40@gmail.com").trim();
-  const fromEmail = (
-    process.env.ORDER_FROM_EMAIL || "Shop & Hope Orders <onboarding@resend.dev>"
-  ).trim();
-
-  if (!apiKey || !toEmail) {
-    console.warn("[order-email] RESEND_API_KEY or ORDER_NOTIFY_EMAIL missing; skipping email.");
-    return;
-  }
-
-  const safeOrderNumber = escapeHtml(payload.orderNumber);
-  const safeCustomerName = escapeHtml(payload.customerName);
-  const safeCustomerPhone = escapeHtml(payload.customerPhone);
-  const safeCustomerEmail = payload.customerEmail ? escapeHtml(payload.customerEmail) : "";
-  const safeGovernorate = escapeHtml(payload.governorate);
-  const safeArea = escapeHtml(payload.area);
-  const safeAddressLine1 = escapeHtml(payload.addressLine1);
-  const safeAddressLine2 = payload.addressLine2 ? escapeHtml(payload.addressLine2) : "";
-  const safeNotes = payload.notes ? escapeHtml(payload.notes) : "";
-
-  const whatsappUrl = buildWhatsAppAskLocationUrl(
-    payload.customerPhone,
-    payload.orderNumber,
-    payload.customerName
-  );
-
-  const itemsRowsHtml = payload.items
+function buildItemsTableHtml(items: OrderEmailItem[]): string {
+  return items
     .map((item) => {
       const safeName = escapeHtml(item.name);
       const safeSku = item.sku ? escapeHtml(item.sku) : "";
@@ -110,6 +105,88 @@ export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Pro
         </tr>`;
     })
     .join("");
+}
+
+function buildItemsPlainText(items: OrderEmailItem[]): string {
+  return items
+    .map((item) => {
+      const cleanName = decodeHtmlEntities(item.name).trim();
+      const skuPart = item.sku ? ` (${decodeHtmlEntities(item.sku).trim()})` : "";
+      return `- ${cleanName}${skuPart} × ${item.quantity} = KD ${item.line_total.toFixed(3)}`;
+    })
+    .join("\n");
+}
+
+async function postResendEmail(params: {
+  apiKey: string;
+  from: string;
+  to: string[];
+  subject: string;
+  html: string;
+  text: string;
+  replyTo?: string;
+}): Promise<void> {
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: params.from,
+      to: params.to,
+      subject: params.subject,
+      html: params.html,
+      text: params.text,
+      ...(params.replyTo ? { reply_to: params.replyTo } : {}),
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Resend API error (${res.status}): ${errText}`);
+  }
+}
+
+export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Promise<void> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const toEmail = (process.env.ORDER_NOTIFY_EMAIL || "mubashshiragwan40@gmail.com").trim();
+  const fromEmail = (
+    process.env.ORDER_FROM_EMAIL || "Shop & Hope Orders <orders@shophope.online>"
+  ).trim();
+
+  if (!apiKey || !toEmail) {
+    console.warn("[order-email] RESEND_API_KEY or ORDER_NOTIFY_EMAIL missing; skipping admin email.");
+    return;
+  }
+
+  const cleanOrderNumber = decodeHtmlEntities(payload.orderNumber).trim();
+  const cleanCustomerName = decodeHtmlEntities(payload.customerName).trim();
+  const cleanCustomerPhone = decodeHtmlEntities(payload.customerPhone).trim();
+  const cleanCustomerEmail = isDeliverableCustomerEmail(payload.customerEmail)
+    ? decodeHtmlEntities(payload.customerEmail!).trim()
+    : "";
+  const cleanGovernorate = decodeHtmlEntities(payload.governorate).trim();
+  const cleanArea = decodeHtmlEntities(payload.area).trim();
+  const cleanAddressLine1 = decodeHtmlEntities(payload.addressLine1).trim();
+  const cleanAddressLine2 = payload.addressLine2 ? decodeHtmlEntities(payload.addressLine2).trim() : "";
+  const cleanNotes = payload.notes ? decodeHtmlEntities(payload.notes).trim() : "";
+
+  const safeOrderNumber = escapeHtml(cleanOrderNumber);
+  const safeCustomerName = escapeHtml(cleanCustomerName);
+  const safeCustomerPhone = escapeHtml(cleanCustomerPhone);
+  const safeCustomerEmail = cleanCustomerEmail ? escapeHtml(cleanCustomerEmail) : "";
+  const safeGovernorate = escapeHtml(cleanGovernorate);
+  const safeArea = escapeHtml(cleanArea);
+  const safeAddressLine1 = escapeHtml(cleanAddressLine1);
+  const safeAddressLine2 = cleanAddressLine2 ? escapeHtml(cleanAddressLine2) : "";
+  const safeNotes = cleanNotes ? escapeHtml(cleanNotes) : "";
+
+  const whatsappUrl = buildWhatsAppAskLocationUrl(
+    cleanCustomerPhone,
+    cleanOrderNumber,
+    cleanCustomerName
+  );
 
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#212529;border:1px solid #e9ecef;border-radius:10px;overflow:hidden;">
@@ -149,7 +226,7 @@ export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Pro
               <th style="padding:8px;text-align:right;">Total</th>
             </tr>
           </thead>
-          <tbody>${itemsRowsHtml}</tbody>
+          <tbody>${buildItemsTableHtml(payload.items)}</tbody>
         </table>
 
         <div style="margin-top:16px;text-align:right;font-size:14px;line-height:1.7;">
@@ -161,22 +238,144 @@ export async function sendNewOrderAdminEmail(payload: NewOrderEmailPayload): Pro
     </div>
   `;
 
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: fromEmail,
-      to: [toEmail],
-      subject: `[Shop & Hope] New Order #${decodeHtmlEntities(payload.orderNumber)} — KD ${payload.total.toFixed(3)}`,
-      html,
-    }),
-  });
+  const text = [
+    `New Order Received: #${cleanOrderNumber} (Shop & Hope Kuwait - Cash on Delivery)`,
+    "",
+    `Customer: ${cleanCustomerName}`,
+    `WhatsApp / Mobile: ${cleanCustomerPhone}`,
+    cleanCustomerEmail ? `Email: ${cleanCustomerEmail}` : "",
+    `Governorate / Area: ${cleanGovernorate} - ${cleanArea}`,
+    `Address: ${cleanAddressLine1}${cleanAddressLine2 ? `, ${cleanAddressLine2}` : ""}`,
+    cleanNotes ? `Notes: ${cleanNotes}` : "",
+    whatsappUrl ? `WhatsApp Link: ${whatsappUrl}` : "",
+    "",
+    "Order Items:",
+    buildItemsPlainText(payload.items),
+    "",
+    `Subtotal: KD ${payload.subtotal.toFixed(3)}`,
+    `Delivery: KD ${payload.shippingFee.toFixed(3)}`,
+    `Total (COD): KD ${payload.total.toFixed(3)}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Resend API error (${res.status}): ${errText}`);
+  await postResendEmail({
+    apiKey,
+    from: fromEmail,
+    to: [toEmail],
+    subject: `[Shop & Hope] New Order #${cleanOrderNumber} — KD ${payload.total.toFixed(3)}`,
+    html,
+    text,
+  });
+}
+
+export async function sendCustomerOrderConfirmationEmail(payload: NewOrderEmailPayload): Promise<void> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey || !isDeliverableCustomerEmail(payload.customerEmail)) {
+    return;
   }
+
+  const customerEmail = payload.customerEmail!.trim();
+  const fromEmail = (
+    process.env.ORDER_FROM_EMAIL || "Shop & Hope Orders <orders@shophope.online>"
+  ).trim();
+  const replyTo = (process.env.SUPPORT_REPLY_EMAIL || "customercare@shophope.online").trim();
+
+  const cleanOrderNumber = decodeHtmlEntities(payload.orderNumber).trim();
+  const cleanCustomerName = decodeHtmlEntities(payload.customerName).trim();
+  const cleanCustomerPhone = decodeHtmlEntities(payload.customerPhone).trim();
+  const cleanGovernorate = decodeHtmlEntities(payload.governorate).trim();
+  const cleanArea = decodeHtmlEntities(payload.area).trim();
+  const cleanAddressLine1 = decodeHtmlEntities(payload.addressLine1).trim();
+  const cleanAddressLine2 = payload.addressLine2 ? decodeHtmlEntities(payload.addressLine2).trim() : "";
+
+  const safeOrderNumber = escapeHtml(cleanOrderNumber);
+  const safeCustomerName = escapeHtml(cleanCustomerName);
+  const safeCustomerPhone = escapeHtml(cleanCustomerPhone);
+  const safeGovernorate = escapeHtml(cleanGovernorate);
+  const safeArea = escapeHtml(cleanArea);
+  const safeAddressLine1 = escapeHtml(cleanAddressLine1);
+  const safeAddressLine2 = cleanAddressLine2 ? escapeHtml(cleanAddressLine2) : "";
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#212529;border:1px solid #e9ecef;border-radius:10px;overflow:hidden;">
+      <div style="background:#e91e63;color:#ffffff;padding:18px 20px;">
+        <h2 style="margin:0;font-size:19px;">Order Confirmed — #${safeOrderNumber}</h2>
+        <p style="margin:4px 0 0;font-size:13px;opacity:0.95;">Thank you for shopping with Shop &amp; Hope Kuwait</p>
+      </div>
+      <div style="padding:20px;">
+        <p style="margin-top:0;font-size:14px;line-height:1.6;">
+          Hi <strong>${safeCustomerName}</strong>,<br/>
+          We have received your Cash on Delivery order <strong>#${safeOrderNumber}</strong> and are preparing it for delivery.
+        </p>
+
+        <div style="margin:0 0 18px;">
+          <a href="${escapeHtml(ORDER_TRACK_URL)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#e91e63;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 18px;border-radius:6px;">
+            Track Your Order
+          </a>
+        </div>
+
+        <h3 style="font-size:14px;border-bottom:1px solid #dee2e6;padding-bottom:6px;">Delivery Details</h3>
+        <p style="font-size:13px;line-height:1.6;margin:6px 0 18px;">
+          <strong>Phone / WhatsApp:</strong> ${safeCustomerPhone}<br/>
+          <strong>Governorate / Area:</strong> ${safeGovernorate} — ${safeArea}<br/>
+          <strong>Address:</strong> ${safeAddressLine1}${safeAddressLine2 ? `, ${safeAddressLine2}` : ""}
+        </p>
+
+        <h3 style="font-size:14px;border-bottom:1px solid #dee2e6;padding-bottom:6px;">Order Summary</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead>
+            <tr style="background:#f8f9fa;text-align:left;">
+              <th style="padding:8px;">Product</th>
+              <th style="padding:8px;text-align:center;">Qty</th>
+              <th style="padding:8px;text-align:right;">Total</th>
+            </tr>
+          </thead>
+          <tbody>${buildItemsTableHtml(payload.items)}</tbody>
+        </table>
+
+        <div style="margin-top:16px;text-align:right;font-size:14px;line-height:1.7;">
+          <div>Subtotal: <strong>KD ${payload.subtotal.toFixed(3)}</strong></div>
+          <div>Delivery: <strong>KD ${payload.shippingFee.toFixed(3)}</strong></div>
+          <div style="font-size:16px;color:#e91e63;">Total (Cash on Delivery): <strong>KD ${payload.total.toFixed(3)}</strong></div>
+        </div>
+
+        <p style="margin-top:20px;padding-top:14px;border-top:1px solid #e9ecef;font-size:12px;color:#6c757d;line-height:1.6;">
+          Track your order anytime at ${escapeHtml(ORDER_TRACK_URL)} or WhatsApp us at +965 99429456.
+        </p>
+      </div>
+    </div>
+  `;
+
+  const text = [
+    `Order Confirmed - #${cleanOrderNumber} (Shop & Hope Kuwait)`,
+    "",
+    `Hi ${cleanCustomerName},`,
+    `We have received your Cash on Delivery order #${cleanOrderNumber} and are preparing it for delivery.`,
+    `Track Your Order: ${ORDER_TRACK_URL}`,
+    "",
+    "Delivery Details:",
+    `Phone / WhatsApp: ${cleanCustomerPhone}`,
+    `Governorate / Area: ${cleanGovernorate} - ${cleanArea}`,
+    `Address: ${cleanAddressLine1}${cleanAddressLine2 ? `, ${cleanAddressLine2}` : ""}`,
+    "",
+    "Order Summary:",
+    buildItemsPlainText(payload.items),
+    "",
+    `Subtotal: KD ${payload.subtotal.toFixed(3)}`,
+    `Delivery: KD ${payload.shippingFee.toFixed(3)}`,
+    `Total (Cash on Delivery): KD ${payload.total.toFixed(3)}`,
+    "",
+    "Need help? WhatsApp us at +965 99429456.",
+  ].join("\n");
+
+  await postResendEmail({
+    apiKey,
+    from: fromEmail,
+    to: [customerEmail],
+    replyTo,
+    subject: `Order Confirmation #${cleanOrderNumber} — Shop & Hope`,
+    html,
+    text,
+  });
 }
