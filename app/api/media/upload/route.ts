@@ -2,12 +2,23 @@
 import { NextResponse } from "next/server";
 import { uploadBufferAsWebpToR2 } from "@/lib/r2-media";
 
+const COOKIE_NAME = "shophope_admin_session";
+
 function isAuthorized(request: Request): boolean {
   const secret = process.env.ADMIN_IMPORT_TOKEN;
   if (!secret) return false;
   const authHeader = request.headers.get("authorization") || "";
   const tokenHeader = request.headers.get("x-admin-token") || "";
-  return authHeader === `Bearer ${secret}` || tokenHeader === secret;
+  if (authHeader === `Bearer ${secret}` || tokenHeader === secret) return true;
+
+  const cookieHeader = request.headers.get("cookie") || "";
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > -1 && part.slice(0, idx).trim() === COOKIE_NAME) {
+      return decodeURIComponent(part.slice(idx + 1).trim()) === secret;
+    }
+  }
+  return false;
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
