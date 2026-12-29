@@ -3,6 +3,10 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 const LEGAL_BUSINESS_NAME: string = "شركة مكافاه لبيع بالتجزئة للهدايا والكماليات";
+const EMAIL: string = "customercare@shophope.online";
+const PHONE: string = "+965 99429456";
+const ADDRESS: string =
+  "Plot 007, Parcel 000025, Building of Sons of Suleiman Al-Lahib Co., Floor S1, Shop 1, Abdulla Al-Salem St, Al-Qibla, Kuwait City, Capital Governorate 13001, Kuwait";
 
 export default function PrivacyPolicyPage(): ReactNode {
   return (
@@ -11,7 +15,7 @@ export default function PrivacyPolicyPage(): ReactNode {
         <div className="max-w-[1260px] mx-auto px-4 sm:px-6 lg:px-0 py-8 text-center">
           <h1 className="text-3xl sm:text-4xl font-bold text-[#212529]">Privacy Policy</h1>
           <nav aria-label="Breadcrumb" className="mt-3 text-sm text-[#6c757d]">
-            <Link href="/" className="hover:text-[#e91e63] transition-colors">
+            <Link href="/" className="hover:text-[#c2185b] transition-colors">
               Home
             </Link>
             <span className="mx-2">/</span>
@@ -30,18 +34,21 @@ export default function PrivacyPolicyPage(): ReactNode {
             ) respects your privacy and protects your personal information when you browse or place orders on{" "}
             <strong>shophope.online</strong>.
           </p>
+
           <h2 className="text-lg font-bold text-[#212529]">Information We Collect</h2>
           <p>
             We collect your name, Kuwait WhatsApp mobile number, delivery address (Governorate, Area, Block, Street,
             Building), and optional email solely to fulfill and deliver your orders across Kuwait.
           </p>
+
           <h2 className="text-lg font-bold text-[#212529]">Contact Us</h2>
+          <p>Business address: {ADDRESS}</p>
           <p>
             For any privacy questions, contact us at{" "}
-            <a href="mailto:customercare@shophope.online" className="text-[#e91e63] underline">
-              customercare@shophope.online
+            <a href={`mailto:${EMAIL}`} className="text-[#c2185b] underline">
+              {EMAIL}
             </a>{" "}
-            or WhatsApp <strong>+965 99429456</strong>.
+            or WhatsApp <strong>{PHONE}</strong>.
           </p>
         </div>
       </section>

@@ -13,6 +13,21 @@ const SOCIAL_LINKS: Array<{ label: string; href: string }> = [
   { label: "TikTok", href: "https://www.tiktok.com/@shopandhopekuwait" },
 ];
 
+const ADDRESS_LINES: string[] = [
+  "Plot 007, Parcel 000025",
+  "Building of Sons of Suleiman Al-Lahib Co., Floor S1, Shop 1",
+  "Abdulla Al-Salem St, Al-Qibla",
+  "Kuwait City, Capital Governorate 13001",
+  "Kuwait",
+];
+
+const PHONE: { display: string; href: string } = {
+  display: "+965 99429456",
+  href: "https://wa.me/96599429456",
+};
+
+const EMAIL: string = "customercare@shophope.online";
+
 export default function SiteFooter(): ReactNode {
   return (
     <footer className="w-full overflow-x-hidden bg-[#212529] text-white border-t border-[#343a40]">
@@ -82,25 +97,31 @@ export default function SiteFooter(): ReactNode {
             Contact Info
           </h3>
           <ul className="space-y-1.5 sm:space-y-2 text-xs sm:text-[13.5px] text-white/75">
-            <li>Mubarak Al-Kabeer, Kuwait</li>
+            <li>
+              {ADDRESS_LINES.map((line) => (
+                <span key={line} className="block leading-relaxed">
+                  {line}
+                </span>
+              ))}
+            </li>
             <li>
               Phone / WhatsApp:{" "}
               <a
-                href="https://wa.me/96599429456"
+                href={PHONE.href}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="hover:text-[#ff4081] transition-colors whitespace-nowrap"
               >
-                +965 99429456
+                {PHONE.display}
               </a>
             </li>
             <li>
               Mail:{" "}
               <a
-                href="mailto:customercare@shophope.online"
+                href={`mailto:${EMAIL}`}
                 className="hover:text-[#ff4081] transition-colors break-all sm:break-normal"
               >
-                customercare@shophope.online
+                {EMAIL}
               </a>
             </li>
           </ul>
