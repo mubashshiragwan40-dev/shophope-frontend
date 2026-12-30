@@ -7,14 +7,23 @@ const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_GRAPH_VERSION =
   process.env.META_WA_GRAPH_VERSION?.trim() || "v21.0";
 
+type MessageKind = "text" | "template" | "image" | "document" | "location";
+
 interface SendRequestBody {
   to?: unknown;
-  type?: unknown; // "text" | "template"
+  type?: unknown;
   body?: unknown;
   customerName?: unknown;
   templateName?: unknown;
   languageCode?: unknown;
-  bodyParams?: unknown; // string[]
+  bodyParams?: unknown;
+  mediaUrl?: unknown;
+  fileName?: unknown;
+  caption?: unknown;
+  latitude?: unknown;
+  longitude?: unknown;
+  locationName?: unknown;
+  locationAddress?: unknown;
 }
 
 interface MetaSendResponse {
@@ -57,6 +66,27 @@ function parseTemplateParams(raw: unknown): string[] {
     .slice(0, 10);
 }
 
+function normalizeMessageType(raw: unknown): MessageKind {
+  if (
+    raw === "template" ||
+    raw === "image" ||
+    raw === "document" ||
+    raw === "location"
+  ) {
+    return raw;
+  }
+  return "text";
+}
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(request: Request): Promise<NextResponse> {
   if (!isAdminAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -87,7 +117,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  const messageType = payload.type === "template" ? "template" : "text";
+  const messageType = normalizeMessageType(payload.type);
   const customerName =
     typeof payload.customerName === "string" && payload.customerName.trim()
       ? payload.customerName.trim()
@@ -121,7 +151,8 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const resolvedName =
     customerName ||
-    (typeof lastInbound?.customer_name === "string" && lastInbound.customer_name.trim()
+    (typeof lastInbound?.customer_name === "string" &&
+    lastInbound.customer_name.trim()
       ? lastInbound.customer_name.trim()
       : null);
 
@@ -129,8 +160,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   let storedBody = "";
 
   if (messageType === "text") {
-    const textBody =
-      typeof payload.body === "string" ? payload.body.trim() : "";
+    const textBody = typeof payload.body === "string" ? payload.body.trim() : "";
     if (!textBody) {
       return NextResponse.json(
         { error: "Message body is required for text messages." },
@@ -143,7 +173,6 @@ export async function POST(request: Request): Promise<NextResponse> {
         { status: 400 }
       );
     }
-
     if (!within24h) {
       return NextResponse.json(
         {
@@ -164,6 +193,132 @@ export async function POST(request: Request): Promise<NextResponse> {
       text: {
         preview_url: false,
         body: textBody,
+      },
+    };
+  } else if (messageType === "image") {
+    const mediaUrl =
+      typeof payload.mediaUrl === "string" ? payload.mediaUrl.trim() : "";
+    const caption =
+      typeof payload.caption === "string" ? payload.caption.trim() : "";
+
+    if (!mediaUrl || !isValidHttpUrl(mediaUrl)) {
+      return NextResponse.json(
+        { error: "Valid HTTPS mediaUrl is required for image messages." },
+        { status: 400 }
+      );
+    }
+    if (!within24h) {
+      return NextResponse.json(
+        {
+          error:
+            "24-hour customer service window has expired. Send an approved template instead.",
+          code: "WINDOW_EXPIRED",
+        },
+        { status: 409 }
+      );
+    }
+
+    storedBody = caption ? `${caption}\n${mediaUrl}` : mediaUrl;
+    metaBody = {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "image",
+      image: {
+        link: mediaUrl,
+        ...(caption ? { caption: caption.slice(0, 1024) } : {}),
+      },
+    };
+  } else if (messageType === "document") {
+    const mediaUrl =
+      typeof payload.mediaUrl === "string" ? payload.mediaUrl.trim() : "";
+    const caption =
+      typeof payload.caption === "string" ? payload.caption.trim() : "";
+    const fileName =
+      typeof payload.fileName === "string" && payload.fileName.trim()
+        ? payload.fileName.trim().slice(0, 240)
+        : "document.pdf";
+
+    if (!mediaUrl || !isValidHttpUrl(mediaUrl)) {
+      return NextResponse.json(
+        { error: "Valid HTTPS mediaUrl is required for document messages." },
+        { status: 400 }
+      );
+    }
+    if (!within24h) {
+      return NextResponse.json(
+        {
+          error:
+            "24-hour customer service window has expired. Send an approved template instead.",
+          code: "WINDOW_EXPIRED",
+        },
+        { status: 409 }
+      );
+    }
+
+    storedBody = caption
+      ? `[Document: ${fileName}] ${caption}\n${mediaUrl}`
+      : `[Document: ${fileName}] ${mediaUrl}`;
+    metaBody = {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "document",
+      document: {
+        link: mediaUrl,
+        filename: fileName,
+        ...(caption ? { caption: caption.slice(0, 1024) } : {}),
+      },
+    };
+  } else if (messageType === "location") {
+    const lat = Number(payload.latitude);
+    const lng = Number(payload.longitude);
+    const locName =
+      typeof payload.locationName === "string" && payload.locationName.trim()
+        ? payload.locationName.trim().slice(0, 200)
+        : "Shop & Hope Kuwait";
+    const locAddress =
+      typeof payload.locationAddress === "string" &&
+      payload.locationAddress.trim()
+        ? payload.locationAddress.trim().slice(0, 300)
+        : undefined;
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return NextResponse.json(
+        { error: "Valid latitude and longitude are required." },
+        { status: 400 }
+      );
+    }
+    if (!within24h) {
+      return NextResponse.json(
+        {
+          error:
+            "24-hour customer service window has expired. Send an approved template instead.",
+          code: "WINDOW_EXPIRED",
+        },
+        { status: 409 }
+      );
+    }
+
+    const mapUrl = `https://maps.google.com/?q=${lat},${lng}`;
+    storedBody = `[Location: ${locName}]${locAddress ? ` ${locAddress} —` : ""} ${mapUrl}`;
+    metaBody = {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "location",
+      location: {
+        latitude: lat,
+        longitude: lng,
+        name: locName,
+        ...(locAddress ? { address: locAddress } : {}),
       },
     };
   } else {

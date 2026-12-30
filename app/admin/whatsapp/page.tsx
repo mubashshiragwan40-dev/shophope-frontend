@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -32,6 +33,12 @@ interface ConversationSummary {
   last_direction: "inbound" | "outbound";
   last_inbound_at: string | null;
   unread_count: number;
+}
+
+interface PendingAttachment {
+  kind: "image" | "document";
+  fileName: string;
+  url: string;
 }
 
 const TOKEN_STORAGE_KEY = "shophope_admin_import_token";
@@ -69,6 +76,11 @@ function isWithin24h(lastInboundIso: string | null, nowMs: number): boolean {
   return nowMs - t <= WINDOW_24H_MS;
 }
 
+function extractFirstUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s)]+/i);
+  return match ? match[0] : null;
+}
+
 export default function AdminWhatsAppInboxPage(): ReactNode {
   const [tokenInput, setTokenInput] = useState<string>("");
   const [adminToken, setAdminToken] = useState<string>("");
@@ -83,9 +95,23 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   >({});
 
   const [replyText, setReplyText] = useState<string>("");
+  const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
   const [sendError, setSendError] = useState<string>("");
 
+  // Location modal state
+  const [locationModalOpen, setLocationModalOpen] = useState<boolean>(false);
+  const [locLat, setLocLat] = useState<string>("29.3375");
+  const [locLng, setLocLng] = useState<string>("48.0247");
+  const [locName, setLocName] = useState<string>("Shop & Hope Kuwait");
+  const [locAddress, setLocAddress] = useState<string>(
+    "Floor S1, Shop 1, Abdulla Al-Salem St, Al-Qibla, Kuwait City"
+  );
+  const [sendingLocation, setSendingLocation] = useState<boolean>(false);
+  const [locationError, setLocationError] = useState<string>("");
+
+  // New outbound template modal state
   const [newChatOpen, setNewChatOpen] = useState<boolean>(false);
   const [newPhone, setNewPhone] = useState<string>("965");
   const [newCustomerName, setNewCustomerName] = useState<string>("");
@@ -101,6 +127,8 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const prevThreadLenRef = useRef<number>(0);
   const prevPhoneRef = useRef<string>("");
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const saved =
@@ -327,26 +355,78 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
     setAdminToken(cleaned);
   }
 
-  async function handleSendText(e: FormEvent<HTMLFormElement>): Promise<void> {
+  async function handleAttachmentSelect(
+    e: ChangeEvent<HTMLInputElement>,
+    kind: "image" | "document"
+  ): Promise<void> {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !windowActive) return;
+
+    setUploadingAttachment(true);
+    setSendError("");
+
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("folder", kind === "image" ? "whatsapp-images" : "whatsapp-docs");
+
+      const res = await fetch("/api/media/upload", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: fd,
+      });
+
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        setSendError(data.error || "Attachment upload failed.");
+        return;
+      }
+
+      setAttachment({
+        kind,
+        fileName: file.name,
+        url: data.url,
+      });
+    } catch {
+      setSendError("Network error while uploading attachment.");
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  async function handleSendComposer(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
-    if (!selectedPhone || !replyText.trim() || sending || !windowActive) return;
+    if (!selectedPhone || sending || !windowActive) return;
+    if (!replyText.trim() && !attachment) return;
 
     setSending(true);
     setSendError("");
 
     try {
+      const payload = attachment
+        ? {
+            to: selectedPhone,
+            type: attachment.kind,
+            mediaUrl: attachment.url,
+            fileName: attachment.fileName,
+            caption: replyText.trim() || undefined,
+            customerName: activeConversation?.customer_name ?? undefined,
+          }
+        : {
+            to: selectedPhone,
+            type: "text",
+            body: replyText.trim(),
+            customerName: activeConversation?.customer_name ?? undefined,
+          };
+
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify({
-          to: selectedPhone,
-          type: "text",
-          body: replyText.trim(),
-          customerName: activeConversation?.customer_name ?? undefined,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = (await res.json()) as {
@@ -358,6 +438,7 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
         setSendError(data.error || "Failed to send message.");
       } else {
         setReplyText("");
+        setAttachment(null);
         if (data.message) {
           setMessages((prev) => [data.message!, ...prev]);
         } else {
@@ -369,6 +450,77 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
     } finally {
       setSending(false);
     }
+  }
+
+  async function handleSendLocation(e: FormEvent<HTMLFormElement>): Promise<void> {
+    e.preventDefault();
+    if (!selectedPhone || sendingLocation || !windowActive) return;
+
+    const lat = Number(locLat);
+    const lng = Number(locLng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setLocationError("Enter valid latitude and longitude.");
+      return;
+    }
+
+    setSendingLocation(true);
+    setLocationError("");
+
+    try {
+      const res = await fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          to: selectedPhone,
+          type: "location",
+          latitude: lat,
+          longitude: lng,
+          locationName: locName.trim() || "Shop & Hope Kuwait",
+          locationAddress: locAddress.trim() || undefined,
+          customerName: activeConversation?.customer_name ?? undefined,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        error?: string;
+        message?: WhatsAppMessage;
+      };
+
+      if (!res.ok) {
+        setLocationError(data.error || "Failed to send location.");
+      } else {
+        setLocationModalOpen(false);
+        if (data.message) {
+          setMessages((prev) => [data.message!, ...prev]);
+        } else {
+          await loadMessages(adminToken, true);
+        }
+      }
+    } catch {
+      setLocationError("Network error while sending location.");
+    } finally {
+      setSendingLocation(false);
+    }
+  }
+
+  function handleUseCurrentGps(): void {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocationError("Geolocation is not supported in this browser.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocLat(pos.coords.latitude.toFixed(6));
+        setLocLng(pos.coords.longitude.toFixed(6));
+        setLocationError("");
+      },
+      () => {
+        setLocationError("Could not read GPS location. Enter coordinates manually.");
+      }
+    );
   }
 
   async function handleSendTemplate(
@@ -614,7 +766,7 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                   }`}
                 >
                   {windowActive
-                    ? "24h Window Open (Free text allowed)"
+                    ? "24h Window Open (Free text & media allowed)"
                     : "24h Window Closed (Template required)"}
                 </span>
               </header>
@@ -625,6 +777,9 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
               >
                 {activeThread.map((msg) => {
                   const outbound = msg.direction === "outbound";
+                  const extractedUrl = extractFirstUrl(msg.body);
+                  const isImageMsg =
+                    msg.message_type === "image" && Boolean(extractedUrl);
                   return (
                     <div
                       key={msg.id}
@@ -644,9 +799,27 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                             {msg.message_type}
                           </span>
                         )}
+                        {isImageMsg && extractedUrl && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={extractedUrl}
+                            alt="WhatsApp attachment"
+                            className="mb-2 max-h-60 rounded-md border border-black/10 object-cover"
+                          />
+                        )}
                         <p className="whitespace-pre-wrap break-words">
                           {msg.body}
                         </p>
+                        {!isImageMsg && extractedUrl && (
+                          <a
+                            href={extractedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-1.5 inline-block text-xs font-semibold text-[#c2185b] underline"
+                          >
+                            Open Attachment / Map
+                          </a>
+                        )}
                         <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-[#6c757d]">
                           <span>{formatDateTime(msg.created_at)}</span>
                           {outbound && statusBadge(msg.status) && (
@@ -675,22 +848,98 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                 )}
 
                 {windowActive ? (
-                  <form onSubmit={handleSendText} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                      placeholder="Type a reply within 24h window..."
-                      className="flex-1 rounded-md border border-[#dee2e6] px-3 py-2 text-sm focus:border-[#e91e63] focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sending || !replyText.trim()}
-                      className="rounded-md bg-[#e91e63] px-5 py-2 text-sm font-semibold text-white hover:bg-[#c2185b] disabled:opacity-50"
-                    >
-                      {sending ? "Sending..." : "Send"}
-                    </button>
-                  </form>
+                  <div className="space-y-2">
+                    {attachment && (
+                      <div className="flex items-center justify-between rounded-md border border-[#dee2e6] bg-[#f8f9fa] px-3 py-1.5 text-xs">
+                        <span className="truncate font-semibold text-[#212529]">
+                          {attachment.kind === "image" ? "Image" : "PDF/Doc"}:{" "}
+                          {attachment.fileName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAttachment(null)}
+                          className="ml-3 font-bold text-red-600 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleSendComposer} className="flex items-center gap-2">
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        className="hidden"
+                        onChange={(e) => void handleAttachmentSelect(e, "image")}
+                      />
+                      <input
+                        ref={docInputRef}
+                        type="file"
+                        accept="application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.csv"
+                        className="hidden"
+                        onChange={(e) => void handleAttachmentSelect(e, "document")}
+                      />
+
+                      <button
+                        type="button"
+                        disabled={uploadingAttachment || sending}
+                        onClick={() => imageInputRef.current?.click()}
+                        className="rounded-md border border-[#dee2e6] bg-[#f8f9fa] px-2.5 py-2 text-xs font-semibold text-[#212529] hover:bg-gray-100 disabled:opacity-50"
+                        title="Attach Image"
+                      >
+                        Image
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uploadingAttachment || sending}
+                        onClick={() => docInputRef.current?.click()}
+                        className="rounded-md border border-[#dee2e6] bg-[#f8f9fa] px-2.5 py-2 text-xs font-semibold text-[#212529] hover:bg-gray-100 disabled:opacity-50"
+                        title="Attach PDF / Document"
+                      >
+                        PDF
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uploadingAttachment || sending}
+                        onClick={() => {
+                          setLocationError("");
+                          setLocationModalOpen(true);
+                        }}
+                        className="rounded-md border border-[#dee2e6] bg-[#f8f9fa] px-2.5 py-2 text-xs font-semibold text-[#212529] hover:bg-gray-100 disabled:opacity-50"
+                        title="Send Location Pin"
+                      >
+                        Location
+                      </button>
+
+                      <input
+                        type="text"
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder={
+                          attachment
+                            ? "Add optional caption..."
+                            : "Type a reply within 24h window..."
+                        }
+                        className="flex-1 rounded-md border border-[#dee2e6] px-3 py-2 text-sm focus:border-[#e91e63] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={
+                          sending ||
+                          uploadingAttachment ||
+                          (!replyText.trim() && !attachment)
+                        }
+                        className="rounded-md bg-[#e91e63] px-5 py-2 text-sm font-semibold text-white hover:bg-[#c2185b] disabled:opacity-50"
+                      >
+                        {uploadingAttachment
+                          ? "Uploading..."
+                          : sending
+                            ? "Sending..."
+                            : "Send"}
+                      </button>
+                    </form>
+                  </div>
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
                     <span>
@@ -719,6 +968,100 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
         </section>
       </div>
 
+      {/* Location Pin Modal */}
+      {locationModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-[#212529]">
+                Send WhatsApp Location
+              </h2>
+              <button
+                type="button"
+                onClick={() => handleUseCurrentGps()}
+                className="rounded border border-[#dee2e6] px-2.5 py-1 text-xs font-semibold text-[#c2185b] hover:bg-[#fff0f5]"
+              >
+                Use GPS
+              </button>
+            </div>
+
+            {locationError && (
+              <p className="mt-3 rounded bg-red-50 px-3 py-2 text-xs text-red-700">
+                {locationError}
+              </p>
+            )}
+
+            <form onSubmit={handleSendLocation} className="mt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#212529]">
+                    Latitude
+                  </label>
+                  <input
+                    type="text"
+                    value={locLat}
+                    onChange={(e) => setLocLat(e.target.value)}
+                    className="w-full rounded-md border border-[#dee2e6] px-3 py-2 text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#212529]">
+                    Longitude
+                  </label>
+                  <input
+                    type="text"
+                    value={locLng}
+                    onChange={(e) => setLocLng(e.target.value)}
+                    className="w-full rounded-md border border-[#dee2e6] px-3 py-2 text-sm"
+                    required
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#212529]">
+                  Location Name
+                </label>
+                <input
+                  type="text"
+                  value={locName}
+                  onChange={(e) => setLocName(e.target.value)}
+                  className="w-full rounded-md border border-[#dee2e6] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#212529]">
+                  Address
+                </label>
+                <input
+                  type="text"
+                  value={locAddress}
+                  onChange={(e) => setLocAddress(e.target.value)}
+                  className="w-full rounded-md border border-[#dee2e6] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLocationModalOpen(false)}
+                  className="rounded-md border border-[#dee2e6] px-4 py-2 text-sm text-[#6c757d]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingLocation}
+                  className="rounded-md bg-[#e91e63] px-4 py-2 text-sm font-semibold text-white hover:bg-[#c2185b] disabled:opacity-50"
+                >
+                  {sendingLocation ? "Sending..." : "Send Location"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Template Modal */}
       {newChatOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
