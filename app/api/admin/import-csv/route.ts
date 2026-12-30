@@ -156,16 +156,32 @@ function extractParentAttributes(rec: CsvRecord): ParsedAttribute[] {
   return attrs;
 }
 
-function extractVariationAttributes(rec: CsvRecord): ParsedAttribute[] {
-  const attrs: ParsedAttribute[] = [];
+function extractVariationAttributes(rec: CsvRecord): Array<{ name: string; option: string; value: string }> {
+  const attrs: Array<{ name: string; option: string; value: string }> = [];
   for (let i = 1; i <= 5; i += 1) {
     const name = rec[`Attribute ${i} name`];
     const val = rec[`Attribute ${i} value(s)`];
     if (name && val) {
-      attrs.push({ name, value: val });
+      attrs.push({ name, option: val, value: val });
     }
   }
   return attrs;
+}
+
+function inferParentSkuFromVariation(rec: CsvRecord, knownSkus: Iterable<string>): string {
+  const explicit = (rec["Parent"] || "").trim();
+  if (explicit) return explicit;
+
+  const sku = (rec["SKU"] || "").trim();
+  if (sku) {
+    const sorted = Array.from(knownSkus).sort((a, b) => b.length - a.length);
+    for (const candidate of sorted) {
+      if (candidate && sku.startsWith(`${candidate}-`)) {
+        return candidate;
+      }
+    }
+  }
+  return "";
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -352,8 +368,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // 3. Upsert child variations
     let variationsImported = 0;
     for (const rec of variationRecords) {
-      const parentSku = rec["Parent"] || "";
-      let parentId = productIdBySku.get(parentSku);
+      const parentSku = inferParentSkuFromVariation(rec, productIdBySku.keys());
+      let parentId = parentSku ? productIdBySku.get(parentSku) : undefined;
 
       if (!parentId && parentSku) {
         const parentRes: { data: { id: number } | null } = await supabase
