@@ -63,7 +63,7 @@ function statusBadge(status: string): string {
 }
 
 function isWithin24h(lastInboundIso: string | null, nowMs: number): boolean {
-  if (!lastInboundIso) return false;
+  if (!lastInboundIso || nowMs <= 0) return false;
   const t = new Date(lastInboundIso).getTime();
   if (!Number.isFinite(t) || t <= 0) return false;
   return nowMs - t <= WINDOW_24H_MS;
@@ -86,7 +86,6 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   const [sending, setSending] = useState<boolean>(false);
   const [sendError, setSendError] = useState<string>("");
 
-  // New outbound template modal state
   const [newChatOpen, setNewChatOpen] = useState<boolean>(false);
   const [newPhone, setNewPhone] = useState<string>("965");
   const [newCustomerName, setNewCustomerName] = useState<string>("");
@@ -99,7 +98,9 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   const [templateError, setTemplateError] = useState<string>("");
 
   const [nowMs, setNowMs] = useState<number>(0);
-  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevThreadLenRef = useRef<number>(0);
+  const prevPhoneRef = useRef<string>("");
 
   useEffect(() => {
     const saved =
@@ -113,8 +114,13 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
+    const syncClock = (): void => setNowMs(Date.now());
+    const initTimer = window.setTimeout(syncClock, 0);
+    const intervalTimer = window.setInterval(syncClock, 60_000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(intervalTimer);
+    };
   }, []);
 
   const loadMessages = useCallback(
@@ -163,14 +169,14 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
 
   useEffect(() => {
     if (!adminToken) return;
-    void loadMessages(adminToken, false);
+    const initialLoad = window.setTimeout(() => {
+      void loadMessages(adminToken, false);
+    }, 0);
 
-    // Lightweight background sync every 10s as a fallback alongside Realtime.
     const poll = window.setInterval(() => {
       void loadMessages(adminToken, true);
     }, 10_000);
 
-    // Optional Supabase Realtime subscription if public anon keys are configured.
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     let unsubscribe: (() => void) | undefined;
@@ -194,6 +200,7 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
     }
 
     return () => {
+      window.clearTimeout(initialLoad);
       window.clearInterval(poll);
       unsubscribe?.();
     };
@@ -202,7 +209,6 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   const conversations = useMemo<ConversationSummary[]>(() => {
     const map = new Map<string, ConversationSummary>();
 
-    // messages are ordered newest-first from API
     for (const m of messages) {
       const phone = m.phone_number;
       let existing = map.get(phone);
@@ -282,16 +288,32 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
     const latestInbound = messages.find(
       (m) => m.phone_number === selectedPhone && m.direction === "inbound"
     );
-    if (latestInbound) {
-      setSeenInboundByPhone((prev) => ({
-        ...prev,
-        [selectedPhone]: latestInbound.created_at,
-      }));
-    }
+    if (!latestInbound) return;
+
+    const timer = window.setTimeout(() => {
+      setSeenInboundByPhone((prev) =>
+        prev[selectedPhone] === latestInbound.created_at
+          ? prev
+          : { ...prev, [selectedPhone]: latestInbound.created_at }
+      );
+    }, 0);
+
+    return () => window.clearTimeout(timer);
   }, [selectedPhone, messages]);
 
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = messagesContainerRef.current;
+    if (!el) return;
+
+    const phoneChanged = prevPhoneRef.current !== selectedPhone;
+    const countIncreased = activeThread.length > prevThreadLenRef.current;
+
+    prevPhoneRef.current = selectedPhone;
+    prevThreadLenRef.current = activeThread.length;
+
+    if (phoneChanged || countIncreased) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [activeThread.length, selectedPhone]);
 
   function handleUnlock(e: FormEvent<HTMLFormElement>): void {
@@ -450,8 +472,8 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   }
 
   return (
-    <div className="mx-auto max-w-[1380px] px-4 py-6">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto flex h-[calc(100dvh-96px)] min-h-[560px] max-w-[1380px] flex-col overflow-hidden px-4 py-4">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-[#212529]">
             WhatsApp Live Inbox
@@ -493,10 +515,10 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
         </div>
       </div>
 
-      <div className="grid h-[74vh] min-h-[540px] overflow-hidden rounded-xl border border-[#dee2e6] bg-white md:grid-cols-[340px_1fr]">
+      <div className="grid min-h-0 flex-1 overflow-hidden rounded-xl border border-[#dee2e6] bg-white md:grid-cols-[340px_1fr]">
         {/* Left Sidebar */}
-        <aside className="flex flex-col border-r border-[#dee2e6] bg-[#f8f9fa]">
-          <div className="border-b border-[#dee2e6] p-3">
+        <aside className="flex min-h-0 flex-col border-r border-[#dee2e6] bg-[#f8f9fa]">
+          <div className="shrink-0 border-b border-[#dee2e6] p-3">
             <input
               type="search"
               value={searchQuery}
@@ -506,7 +528,7 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
             />
           </div>
 
-          <div className="flex-1 divide-y divide-[#e9ecef] overflow-y-auto">
+          <div className="min-h-0 flex-1 divide-y divide-[#e9ecef] overflow-y-auto overscroll-contain">
             {loading && conversations.length === 0 ? (
               <p className="p-4 text-sm text-[#6c757d]">Loading chats...</p>
             ) : conversations.length === 0 ? (
@@ -570,14 +592,14 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
         </aside>
 
         {/* Right Thread Pane */}
-        <section className="flex flex-col bg-[#efeae2]/40">
+        <section className="flex min-h-0 flex-col bg-[#efeae2]/40">
           {!selectedPhone ? (
             <div className="flex flex-1 items-center justify-center text-sm text-[#6c757d]">
               Select a conversation on the left or start a new template chat.
             </div>
           ) : (
             <>
-              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dee2e6] bg-white px-5 py-3">
+              <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#dee2e6] bg-white px-5 py-3">
                 <div>
                   <h2 className="text-base font-bold text-[#212529]">
                     {activeConversation?.customer_name || `+${selectedPhone}`}
@@ -597,7 +619,10 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                 </span>
               </header>
 
-              <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+              <div
+                ref={messagesContainerRef}
+                className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4"
+              >
                 {activeThread.map((msg) => {
                   const outbound = msg.direction === "outbound";
                   return (
@@ -640,10 +665,9 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                     </div>
                   );
                 })}
-                <div ref={threadEndRef} />
               </div>
 
-              <div className="border-t border-[#dee2e6] bg-white p-3">
+              <div className="shrink-0 border-t border-[#dee2e6] bg-white p-3">
                 {sendError && (
                   <p className="mb-2 text-xs font-medium text-red-600">
                     {sendError}
@@ -695,7 +719,6 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
         </section>
       </div>
 
-      {/* Template Modal */}
       {newChatOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
@@ -764,7 +787,7 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#212529]">
-                  Body Params (pipe-separated, optional)
+                  Body Params (4 values separated by | for order_confirmation_kw)
                 </label>
                 <input
                   type="text"
