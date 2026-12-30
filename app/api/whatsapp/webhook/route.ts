@@ -1,0 +1,300 @@
+// app/api/whatsapp/webhook/route.ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { NextResponse } from "next/server";
+import { getSupabaseAdmin } from "@/lib/supabase-admin";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+interface WaContact {
+  wa_id?: string;
+  profile?: {
+    name?: string;
+  };
+}
+
+interface WaMediaObject {
+  id?: string;
+  caption?: string;
+  filename?: string;
+  mime_type?: string;
+}
+
+interface WaMessage {
+  id?: string;
+  from?: string;
+  timestamp?: string;
+  type?: string;
+  text?: { body?: string };
+  image?: WaMediaObject;
+  document?: WaMediaObject;
+  audio?: WaMediaObject;
+  video?: WaMediaObject;
+  button?: { text?: string; payload?: string };
+  interactive?: {
+    type?: string;
+    button_reply?: { title?: string; id?: string };
+    list_reply?: { title?: string; id?: string };
+  };
+}
+
+interface WaStatus {
+  id?: string;
+  recipient_id?: string;
+  status?: string;
+  timestamp?: string;
+  errors?: Array<{ code?: number; title?: string; message?: string }>;
+}
+
+interface WaChangeValue {
+  messaging_product?: string;
+  contacts?: WaContact[];
+  messages?: WaMessage[];
+  statuses?: WaStatus[];
+}
+
+interface WaWebhookPayload {
+  object?: string;
+  entry?: Array<{
+    id?: string;
+    changes?: Array<{
+      field?: string;
+      value?: WaChangeValue;
+    }>;
+  }>;
+}
+
+const ALLOWED_STATUSES = new Set([
+  "received",
+  "sent",
+  "delivered",
+  "read",
+  "failed",
+]);
+
+function normalizePhone(raw: string | undefined): string {
+  return (raw ?? "").replace(/\D/g, "");
+}
+
+function toIsoTimestamp(rawSeconds: string | undefined): string {
+  if (!rawSeconds) return new Date().toISOString();
+  const num = Number(rawSeconds);
+  if (!Number.isFinite(num) || num <= 0) return new Date().toISOString();
+  return new Date(num * 1000).toISOString();
+}
+
+function verifySignature(rawBody: string, signatureHeader: string | null): boolean {
+  const appSecret = process.env.META_WA_APP_SECRET?.trim();
+  // Allow local/initial testing only if META_WA_APP_SECRET is not configured yet.
+  if (!appSecret) return true;
+  if (!signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
+
+  const expectedHex = createHmac("sha256", appSecret)
+    .update(rawBody, "utf8")
+    .digest("hex");
+  const receivedHex = signatureHeader.slice("sha256=".length).trim();
+
+  const expectedBuf = Buffer.from(expectedHex, "utf8");
+  const receivedBuf = Buffer.from(receivedHex, "utf8");
+  if (expectedBuf.length !== receivedBuf.length) return false;
+
+  return timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+function extractMessageContent(msg: WaMessage): {
+  messageType: string;
+  body: string;
+} {
+  const msgType = msg.type || "text";
+
+  if (msgType === "text") {
+    return {
+      messageType: "text",
+      body: msg.text?.body?.trim() || "[Empty text message]",
+    };
+  }
+  if (msgType === "image") {
+    const caption = msg.image?.caption?.trim();
+    return {
+      messageType: "image",
+      body: caption ? `[Image] ${caption}` : "[Image received]",
+    };
+  }
+  if (msgType === "document") {
+    const name = msg.document?.filename?.trim() || "document";
+    const caption = msg.document?.caption?.trim();
+    return {
+      messageType: "document",
+      body: caption ? `[Document: ${name}] ${caption}` : `[Document: ${name}]`,
+    };
+  }
+  if (msgType === "audio") {
+    return { messageType: "audio", body: "[Voice / Audio message]" };
+  }
+  if (msgType === "video") {
+    const caption = msg.video?.caption?.trim();
+    return {
+      messageType: "video",
+      body: caption ? `[Video] ${caption}` : "[Video received]",
+    };
+  }
+  if (msgType === "button") {
+    return {
+      messageType: "button",
+      body: msg.button?.text?.trim() || "[Button reply]",
+    };
+  }
+  if (msgType === "interactive") {
+    const title =
+      msg.interactive?.button_reply?.title?.trim() ||
+      msg.interactive?.list_reply?.title?.trim();
+    return {
+      messageType: "interactive",
+      body: title ? `[Reply] ${title}` : "[Interactive reply]",
+    };
+  }
+
+  return { messageType: msgType, body: `[${msgType} message]` };
+}
+
+/**
+ * GET /api/whatsapp/webhook
+ * Meta Cloud API webhook verification challenge.
+ */
+export async function GET(request: Request): Promise<NextResponse> {
+  const { searchParams } = new URL(request.url);
+  const mode = searchParams.get("hub.mode");
+  const verifyToken = searchParams.get("hub.verify_token");
+  const challenge = searchParams.get("hub.challenge");
+
+  const expectedToken = process.env.META_WA_WEBHOOK_VERIFY_TOKEN?.trim();
+
+  if (mode === "subscribe" && expectedToken && verifyToken === expectedToken && challenge) {
+    return new NextResponse(challenge, {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  return new NextResponse("Forbidden", { status: 403 });
+}
+
+/**
+ * POST /api/whatsapp/webhook
+ * Receives inbound customer messages and delivery status updates from Meta.
+ */
+export async function POST(request: Request): Promise<NextResponse> {
+  const rawBody = await request.text().catch(() => "");
+  const signature = request.headers.get("x-hub-signature-256");
+
+  if (!verifySignature(rawBody, signature)) {
+    console.warn("[wa-webhook] Invalid X-Hub-Signature-256");
+    return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
+  }
+
+  let payload: WaWebhookPayload | null = null;
+  try {
+    payload = JSON.parse(rawBody) as WaWebhookPayload;
+  } catch {
+    return NextResponse.json({ received: true }, { status: 200 });
+  }
+
+  if (payload?.object !== "whatsapp_business_account" || !Array.isArray(payload.entry)) {
+    return NextResponse.json({ received: true }, { status: 200 });
+  }
+
+  try {
+    const supabase = getSupabaseAdmin();
+
+    for (const entry of payload.entry) {
+      if (!Array.isArray(entry.changes)) continue;
+
+      for (const change of entry.changes) {
+        const value = change.value;
+        if (!value) continue;
+
+        // 1. Inbound customer messages
+        if (Array.isArray(value.messages) && value.messages.length > 0) {
+          const contactsByWaId = new Map<string, string>();
+          if (Array.isArray(value.contacts)) {
+            for (const c of value.contacts) {
+              const id = normalizePhone(c.wa_id);
+              const name = c.profile?.name?.trim();
+              if (id && name) contactsByWaId.set(id, name);
+            }
+          }
+
+          const rows = value.messages
+            .map((msg) => {
+              const phone = normalizePhone(msg.from);
+              if (!phone) return null;
+
+              const { messageType, body } = extractMessageContent(msg);
+              const customerName = contactsByWaId.get(phone) ?? null;
+
+              return {
+                wa_message_id: msg.id?.trim() || null,
+                phone_number: phone,
+                customer_name: customerName,
+                direction: "inbound",
+                message_type: messageType,
+                body,
+                status: "received",
+                created_at: toIsoTimestamp(msg.timestamp),
+              };
+            })
+            .filter((row): row is NonNullable<typeof row> => row !== null);
+
+          if (rows.length > 0) {
+            const withWaId = rows.filter((r) => Boolean(r.wa_message_id));
+            const withoutWaId = rows.filter((r) => !r.wa_message_id);
+
+            if (withWaId.length > 0) {
+              const { error } = await supabase
+                .from("whatsapp_messages")
+                .upsert(withWaId, {
+                  onConflict: "wa_message_id",
+                  ignoreDuplicates: true,
+                });
+              if (error) {
+                console.error("[wa-webhook] Inbound upsert error:", error.message);
+              }
+            }
+
+            if (withoutWaId.length > 0) {
+              const { error } = await supabase
+                .from("whatsapp_messages")
+                .insert(withoutWaId);
+              if (error) {
+                console.error("[wa-webhook] Inbound insert error:", error.message);
+              }
+            }
+          }
+        }
+
+        // 2. Delivery status receipts
+        if (Array.isArray(value.statuses) && value.statuses.length > 0) {
+          for (const st of value.statuses) {
+            const waMessageId = st.id?.trim();
+            const nextStatus = st.status?.trim().toLowerCase() || "";
+            if (!waMessageId || !ALLOWED_STATUSES.has(nextStatus)) continue;
+
+            const { error } = await supabase
+              .from("whatsapp_messages")
+              .update({ status: nextStatus })
+              .eq("wa_message_id", waMessageId);
+
+            if (error) {
+              console.error("[wa-webhook] Status update error:", error.message);
+            }
+          }
+        }
+      }
+    }
+  } catch (err: unknown) {
+    console.error("[wa-webhook] Processing error:", err);
+  }
+
+  // Always return 200 OK so Meta does not flood retries.
+  return NextResponse.json({ received: true }, { status: 200 });
+}
