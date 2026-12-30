@@ -44,11 +44,33 @@ interface InfoItem {
   content: ReactNode;
 }
 
+interface NormalizedVariation extends StorefrontVariation {
+  resolvedAttrs: Array<{ name: string; value: string }>;
+}
+
 const SHIPPING_POINTS: string[] = [
   "Orders are dispatched within 24 hours of confirmation and typically delivered within 3–6 working days across Kuwait.",
   "Every shipment includes order tracking so you can follow your delivery from dispatch to doorstep.",
   "Cash on Delivery (COD) is available with clear order confirmation before dispatch.",
 ];
+
+const KNOWN_SIZES = new Set([
+  "xxs",
+  "xs",
+  "s",
+  "small",
+  "m",
+  "medium",
+  "l",
+  "large",
+  "xl",
+  "xxl",
+  "2xl",
+  "3xl",
+  "free size",
+  "onesize",
+  "one size",
+]);
 
 function htmlToText(html: string): string {
   if (typeof window === "undefined") return html.replace(/<[^>]*>/g, "");
@@ -129,22 +151,64 @@ function isVariationAvailable(v: StorefrontVariation): boolean {
   return true;
 }
 
-function variationMatchesAttr(
+function parseAttributesFromVariationName(
+  variationName: string | undefined,
+  productName: string
+): Array<{ name: string; value: string }> {
+  const raw = (variationName ?? "").trim();
+  if (!raw) return [];
+
+  const escaped = productName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = raw.replace(new RegExp(`^${escaped}\\s*[-–—|:]\\s*`, "i"), "").trim();
+  const target = stripped || raw;
+
+  const parts = target
+    .split(/\s*(?:\||\/|\s[-–—]\s)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (parts.length >= 2) {
+    return [
+      { name: "Color", value: parts[0] },
+      { name: "Size", value: parts[1] },
+    ];
+  }
+
+  const single = parts[0] || target;
+  if (KNOWN_SIZES.has(single.toLowerCase())) {
+    return [{ name: "Size", value: single }];
+  }
+  return [{ name: "Color", value: single }];
+}
+
+function normalizeVariation(
   v: StorefrontVariation,
+  productName: string
+): NormalizedVariation {
+  const nodes = (v.attributes?.nodes ?? []).filter(
+    (a) => a.name && a.value && a.value.trim().length > 0
+  );
+  const resolvedAttrs =
+    nodes.length > 0
+      ? nodes.map((a) => ({ name: a.name.trim(), value: a.value.trim() }))
+      : parseAttributesFromVariationName(v.name, productName);
+
+  return {
+    ...v,
+    resolvedAttrs,
+  };
+}
+
+function variationMatchesAttr(
+  v: NormalizedVariation,
   attrName: string,
   expectedVal: string
 ): boolean {
   const targetKey = normalizeAttrKey(attrName);
   const targetVal = normalizeAttrVal(expectedVal);
-  const nodes = v.attributes?.nodes ?? [];
-
-  const matched = nodes.find((a) => normalizeAttrKey(a.name) === targetKey);
+  const matched = v.resolvedAttrs.find((a) => normalizeAttrKey(a.name) === targetKey);
   if (!matched || !matched.value) return false;
-
-  const raw = matched.value.trim();
-  if (raw === "") return true;
-
-  return normalizeAttrVal(raw) === targetVal;
+  return normalizeAttrVal(matched.value) === targetVal;
 }
 
 function formatOptionLabel(raw: string): string {
@@ -569,17 +633,18 @@ export default function ProductClient(): ReactNode {
   const cartItemCount: number = useMemo(() => getCartCount(cartItems), [cartItems]);
   const cartSubtotal: number = useMemo(() => getCartSubtotal(cartItems), [cartItems]);
 
-  const variations: StorefrontVariation[] = useMemo(
-    () => (product?.variations?.nodes ?? []).filter(isVariationAvailable),
-    [product]
-  );
+  const variations: NormalizedVariation[] = useMemo(() => {
+    const raw = product?.variations?.nodes ?? [];
+    const prodName = product?.name ?? "";
+    return raw.filter(isVariationAvailable).map((v) => normalizeVariation(v, prodName));
+  }, [product]);
 
   const attributeNames: string[] = useMemo(() => {
     const names: string[] = [];
     const seen = new Set<string>();
 
     for (const v of variations) {
-      for (const attr of v.attributes?.nodes ?? []) {
+      for (const attr of v.resolvedAttrs) {
         if (!attr.name) continue;
         const key = normalizeAttrKey(attr.name);
         if (!seen.has(key)) {
@@ -596,9 +661,12 @@ export default function ProductClient(): ReactNode {
     });
   }, [variations]);
 
-  const attributeGroups: Array<{ name: string; options: string[] }> = useMemo(() => {
+  const attributeGroups: Array<{
+    name: string;
+    options: Array<{ value: string; thumbUrl: string | null }>;
+  }> = useMemo(() => {
     return attributeNames.map((groupName) => {
-      const options: string[] = [];
+      const options: Array<{ value: string; thumbUrl: string | null }> = [];
       const seenVal = new Set<string>();
 
       for (const v of variations) {
@@ -613,16 +681,17 @@ export default function ProductClient(): ReactNode {
         if (!matchesOtherSelected) continue;
 
         const targetKey = normalizeAttrKey(groupName);
-        const attr = (v.attributes?.nodes ?? []).find(
-          (a) => normalizeAttrKey(a.name) === targetKey
-        );
+        const attr = v.resolvedAttrs.find((a) => normalizeAttrKey(a.name) === targetKey);
         const rawVal = attr?.value?.trim();
         if (!rawVal) continue;
 
         const normVal = normalizeAttrVal(rawVal);
         if (!seenVal.has(normVal)) {
           seenVal.add(normVal);
-          options.push(rawVal);
+          options.push({
+            value: rawVal,
+            thumbUrl: isColorAttr(groupName) ? v.image?.sourceUrl || null : null,
+          });
         }
       }
 
@@ -641,7 +710,7 @@ export default function ProductClient(): ReactNode {
         const current = next[group.name];
         if (!current) continue;
         const stillValid = group.options.some(
-          (opt) => normalizeAttrVal(opt) === normalizeAttrVal(current)
+          (opt) => normalizeAttrVal(opt.value) === normalizeAttrVal(current)
         );
         if (!stillValid) {
           delete next[group.name];
@@ -653,7 +722,7 @@ export default function ProductClient(): ReactNode {
     });
   }, [attributeGroups]);
 
-  const matchedVariation: StorefrontVariation | null = useMemo(() => {
+  const matchedVariation: NormalizedVariation | null = useMemo(() => {
     if (variations.length === 0) return null;
     if (attributeGroups.length === 0) return variations[0] ?? null;
 
@@ -667,7 +736,7 @@ export default function ProductClient(): ReactNode {
     return exact ?? null;
   }, [variations, attributeGroups, selectedAttrs]);
 
-  const previewVariation: StorefrontVariation | null = useMemo(() => {
+  const previewVariation: NormalizedVariation | null = useMemo(() => {
     if (matchedVariation) return matchedVariation;
     const activeEntries = Object.entries(selectedAttrs).filter(([, val]) => Boolean(val));
     if (activeEntries.length === 0) return null;
@@ -708,7 +777,7 @@ export default function ProductClient(): ReactNode {
     ? formatCartVariationName(
         product?.name ?? "",
         matchedVariation.name,
-        matchedVariation.attributes?.nodes
+        matchedVariation.resolvedAttrs
       )
     : (product?.name ?? "");
 
@@ -977,6 +1046,9 @@ export default function ProductClient(): ReactNode {
                       {formatKD(numericRegularPrice)}
                     </span>
                   )}
+                  {matchedVariation && matchedVariation.stockStatus === "IN_STOCK" && (
+                    <span className="text-xs font-semibold text-[#198754]">· In stock</span>
+                  )}
                 </div>
 
                 {shortDescText && (
@@ -1000,6 +1072,7 @@ export default function ProductClient(): ReactNode {
                   <div className="mt-5 pt-4 border-t border-[#e9ecef] space-y-4">
                     {attributeGroups.map((group) => {
                       const currentVal = selectedAttrs[group.name] ?? "";
+                      const isColor = isColorAttr(group.name);
                       return (
                         <div key={group.name}>
                           <div className="flex items-center justify-between mb-2">
@@ -1026,25 +1099,33 @@ export default function ProductClient(): ReactNode {
 
                           <div className="flex flex-wrap gap-2">
                             {group.options.map((opt) => {
-                              const isSelected = currentVal === opt;
+                              const isSelected = currentVal === opt.value;
                               return (
                                 <button
-                                  key={opt}
+                                  key={opt.value}
                                   type="button"
                                   onClick={() =>
                                     setSelectedAttrs((prev) => ({
                                       ...prev,
-                                      [group.name]: prev[group.name] === opt ? "" : opt,
+                                      [group.name]: prev[group.name] === opt.value ? "" : opt.value,
                                     }))
                                   }
                                   aria-pressed={isSelected}
-                                  className={`h-9 sm:h-10 px-3.5 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold border transition-colors ${
+                                  className={`h-9 sm:h-10 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold border transition-colors inline-flex items-center gap-2 ${
                                     isSelected
                                       ? "bg-[#212529] border-[#212529] text-white"
                                       : "bg-white border-[#dee2e6] text-[#212529] hover:border-[#e91e63] hover:text-[#e91e63]"
                                   }`}
                                 >
-                                  {formatOptionLabel(opt)}
+                                  {isColor && opt.thumbUrl && (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={opt.thumbUrl}
+                                      alt={opt.value}
+                                      className="w-5 h-5 rounded-sm object-cover border border-black/10 shrink-0"
+                                    />
+                                  )}
+                                  <span>{formatOptionLabel(opt.value)}</span>
                                 </button>
                               );
                             })}
@@ -1219,7 +1300,7 @@ export default function ProductClient(): ReactNode {
 
       <div
         aria-live="polite"
-        className={`fixed bottom-24 lg:bottom-6 right-4 sm:right-6 z-100 max-w-[280px] bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
+        className={`fixed bottom-24 lg:bottom-6 right-4 sm:right-6 z-100 max-w-70 bg-[#212529] text-white text-sm font-medium px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5 transition-all duration-300 ${
           toast ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0 pointer-events-none"
         }`}
       >
