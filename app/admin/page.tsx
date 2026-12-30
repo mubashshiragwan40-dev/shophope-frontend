@@ -132,22 +132,45 @@ function moneyNum(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function getDisplayStock(prod: ProductRecord): string {
+function getEffectiveStockQty(prod: ProductRecord): number | null {
   const vars = prod.variations || [];
   if (vars.length > 0) {
     const withQty = vars.filter(
-      (v) => v.stock_qty !== null && v.stock_qty !== undefined && Number.isFinite(Number(v.stock_qty))
+      (v) =>
+        v.stock_qty !== null &&
+        v.stock_qty !== undefined &&
+        Number.isFinite(Number(v.stock_qty))
     );
     if (withQty.length > 0) {
-      const total = withQty.reduce((sum, v) => sum + Number(v.stock_qty || 0), 0);
-      return String(total);
+      return withQty.reduce((sum, v) => sum + Number(v.stock_qty || 0), 0);
     }
-    if (prod.stock_qty !== null && prod.stock_qty !== undefined) {
-      return String(prod.stock_qty);
-    }
-    return "∞";
   }
-  return prod.stock_qty !== null && prod.stock_qty !== undefined ? String(prod.stock_qty) : "∞";
+  return prod.stock_qty !== null &&
+    prod.stock_qty !== undefined &&
+    Number.isFinite(Number(prod.stock_qty))
+    ? Number(prod.stock_qty)
+    : null;
+}
+
+function getDisplayStock(prod: ProductRecord): string {
+  const effective = getEffectiveStockQty(prod);
+  return effective !== null ? String(effective) : "∞";
+}
+
+function isLowStockProduct(prod: ProductRecord): boolean {
+  const vars = prod.variations || [];
+  if (vars.length > 0) {
+    const total = getEffectiveStockQty(prod);
+    if (total !== null && total <= 2) return true;
+    return vars.some(
+      (v) =>
+        (v.published ?? true) &&
+        v.stock_qty !== null &&
+        v.stock_qty !== undefined &&
+        Number(v.stock_qty) <= 2
+    );
+  }
+  return prod.stock_qty !== null && Number(prod.stock_qty) <= 2;
 }
 
 function phoneDigits(raw: string | undefined): string {
@@ -918,13 +941,7 @@ export default function AdminDashboardPage(): ReactNode {
   }, [orders]);
 
   const lowStockProducts = useMemo(() => {
-    return products.filter((p) => {
-      const prodLow = p.stock_qty !== null && p.stock_qty <= 2;
-      const varLow = (p.variations || []).some(
-        (v) => v.stock_qty !== null && v.stock_qty <= 2
-      );
-      return prodLow || varLow;
-    });
+    return products.filter((p) => isLowStockProduct(p));
   }, [products]);
 
   const filteredOrders = useMemo(() => {
@@ -1144,7 +1161,8 @@ export default function AdminDashboardPage(): ReactNode {
     setEditName(cleanPlainText(prod.name));
     setEditRegPrice(prod.regular_price !== null ? String(prod.regular_price) : "");
     setEditSalePrice(prod.sale_price !== null ? String(prod.sale_price) : "");
-    setEditStock(prod.stock_qty !== null ? String(prod.stock_qty) : "");
+    const effective = getEffectiveStockQty(prod);
+    setEditStock(effective !== null ? String(effective) : "");
     setEditDesc(cleanPlainText(prod.description || prod.short_description || ""));
     setEditCategory(prod.tags?.[0] || "");
 
@@ -1207,7 +1225,25 @@ export default function AdminDashboardPage(): ReactNode {
     setBannerMsg(null);
     setErrorMsg(null);
     try {
-      const parsedStock = editStock !== "" ? Number(editStock) : null;
+      const hasAnyVariants =
+        editVariantsList.length > 0 || Boolean(editNewVarName.trim());
+      const variantTotal =
+        editVariantsList.reduce(
+          (sum, v) => sum + (v.stockQty !== "" ? Number(v.stockQty) : 0),
+          0
+        ) +
+        (editNewVarName.trim()
+          ? editNewVarStock !== ""
+            ? Number(editNewVarStock)
+            : 5
+          : 0);
+
+      const parsedStock = hasAnyVariants
+        ? variantTotal
+        : editStock !== ""
+          ? Number(editStock)
+          : null;
+
       const res = await fetch("/api/admin/products", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -1338,12 +1374,8 @@ export default function AdminDashboardPage(): ReactNode {
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     return products.filter((p) => {
-      if (productFilter === "low_stock") {
-        const prodLow = p.stock_qty !== null && p.stock_qty <= 2;
-        const varLow = (p.variations || []).some(
-          (v) => v.stock_qty !== null && v.stock_qty <= 2
-        );
-        if (!prodLow && !varLow) return false;
+      if (productFilter === "low_stock" && !isLowStockProduct(p)) {
+        return false;
       }
       if (productFilter === "hidden" && p.published) {
         return false;
@@ -2758,13 +2790,25 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-[#495057] mb-1">
-                    Stock Qty
+                    Stock Qty {editVariantsList.length > 0 ? "(Auto-sum from variants)" : ""}
                   </label>
                   <input
                     type="number"
-                    value={editStock}
+                    value={
+                      editVariantsList.length > 0
+                        ? String(
+                            editVariantsList.reduce(
+                              (sum, v) => sum + (v.stockQty !== "" ? Number(v.stockQty) : 0),
+                              0
+                            )
+                          )
+                        : editStock
+                    }
+                    readOnly={editVariantsList.length > 0}
                     onChange={(e) => setEditStock(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-[#dee2e6] text-sm"
+                    className={`w-full h-10 px-3 rounded-lg border border-[#dee2e6] text-sm ${
+                      editVariantsList.length > 0 ? "bg-[#f8f9fa] text-[#6c757d]" : ""
+                    }`}
                   />
                 </div>
                 <div>
