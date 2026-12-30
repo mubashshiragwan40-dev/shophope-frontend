@@ -54,7 +54,7 @@ export async function GET(request: Request): Promise<NextResponse> {
       .from("products")
       .select("*")
       .order("id", { ascending: false })
-      .limit(200);
+      .limit(1000);
 
     if (error) throw new Error(error.message);
 
@@ -187,7 +187,11 @@ export async function POST(request: Request): Promise<NextResponse> {
         };
       });
 
-      await supabase.from("product_variations").upsert(varRows, { onConflict: "sku" });
+      const { error: varErr } = await supabase
+        .from("product_variations")
+        .upsert(varRows, { onConflict: "sku" });
+      if (varErr) throw new Error(varErr.message);
+
       try {
         await supabase.rpc("sync_variable_product_summary", { p_product_id: created.id });
       } catch {
@@ -252,14 +256,18 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     }
 
     const supabase = getSupabaseAdmin();
-    const { data: existing } = await supabase
+    const { data: existing, error: fetchErr } = await supabase
       .from("products")
-      .select("meta, primary_image, gallery_images")
+      .select("id, meta, primary_image, gallery_images, product_type")
       .eq("id", body.id)
       .single();
 
+    if (fetchErr || !existing) {
+      throw new Error(fetchErr?.message || "Product not found.");
+    }
+
     const existingMeta =
-      typeof existing?.meta === "object" && existing?.meta !== null
+      typeof existing.meta === "object" && existing.meta !== null
         ? (existing.meta as Record<string, unknown>)
         : {};
 
@@ -281,7 +289,11 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     }
     if (body.tags !== undefined) patch.tags = body.tags;
     if (body.stock_qty !== undefined) {
-      patch.stock_qty = toStockQty(body.stock_qty);
+      const nextStock = toStockQty(body.stock_qty);
+      patch.stock_qty = nextStock;
+      if (body.in_stock === undefined && nextStock !== null) {
+        patch.in_stock = nextStock > 0;
+      }
     }
     if (gallery !== undefined) {
       patch.gallery_images = gallery;
@@ -301,10 +313,12 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       };
     }
 
+    let touchedVariations = false;
     if (Array.isArray(body.updatedVariations) && body.updatedVariations.length > 0) {
+      touchedVariations = true;
       for (const v of body.updatedVariations) {
         const vStock = toStockQty(v.stock_qty);
-        await supabase
+        const { error: vUpdErr } = await supabase
           .from("product_variations")
           .update({
             name: cleanPlainText(v.name),
@@ -317,13 +331,18 @@ export async function PATCH(request: Request): Promise<NextResponse> {
             image_url: v.image_url?.trim() || null,
           })
           .eq("id", v.id);
+
+        if (vUpdErr) {
+          throw new Error(`Variant update failed: ${vUpdErr.message}`);
+        }
       }
     }
 
     if (body.newVariation?.name?.trim()) {
+      touchedVariations = true;
       patch.product_type = "variable";
       const nvStock = toStockQty(body.newVariation.stock_qty);
-      await supabase.from("product_variations").insert({
+      const { error: nvErr } = await supabase.from("product_variations").insert({
         product_id: body.id,
         sku:
           body.newVariation.sku?.trim() ||
@@ -336,6 +355,7 @@ export async function PATCH(request: Request): Promise<NextResponse> {
         sale_price: toPrice(body.newVariation.sale_price),
         image_url: body.newVariation.image_url?.trim() || null,
       });
+      if (nvErr) throw new Error(`New variant insert failed: ${nvErr.message}`);
     }
 
     const { data: updated, error } = await supabase
@@ -347,6 +367,15 @@ export async function PATCH(request: Request): Promise<NextResponse> {
 
     if (error || !updated) {
       throw new Error(error?.message || "Failed to update product.");
+    }
+
+    // Re-sync variable product summary if variations changed
+    if (touchedVariations || existing.product_type === "variable") {
+      try {
+        await supabase.rpc("sync_variable_product_summary", { p_product_id: body.id });
+      } catch {
+        // Ignore if RPC is absent
+      }
     }
 
     return NextResponse.json({ success: true, product: updated });
@@ -365,18 +394,51 @@ export async function DELETE(request: Request): Promise<NextResponse> {
 
   try {
     const { searchParams } = new URL(request.url);
+    let ids: number[] = [];
+
     const idParam = searchParams.get("id");
-    const id = idParam ? Number(idParam) : 0;
-    if (!id) {
-      return NextResponse.json({ error: "Valid product id is required." }, { status: 400 });
+    const idsParam = searchParams.get("ids");
+
+    if (idsParam) {
+      ids = idsParam
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0);
+    } else if (idParam) {
+      const single = Number(idParam);
+      if (Number.isFinite(single) && single > 0) ids = [single];
+    } else {
+      const body = (await request.json().catch(() => ({}))) as { ids?: unknown };
+      if (Array.isArray(body.ids)) {
+        ids = body.ids
+          .map((v) => Number(v))
+          .filter((n) => Number.isFinite(n) && n > 0);
+      }
+    }
+
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return NextResponse.json(
+        { error: "Provide at least one valid product id." },
+        { status: 400 }
+      );
     }
 
     const supabase = getSupabaseAdmin();
-    await supabase.from("product_variations").delete().eq("product_id", id);
-    const { error } = await supabase.from("products").delete().eq("id", id);
-    if (error) throw new Error(error.message);
 
-    return NextResponse.json({ success: true });
+    const { error: varDelErr } = await supabase
+      .from("product_variations")
+      .delete()
+      .in("product_id", uniqueIds);
+    if (varDelErr) throw new Error(varDelErr.message);
+
+    const { error: prodDelErr } = await supabase
+      .from("products")
+      .delete()
+      .in("id", uniqueIds);
+    if (prodDelErr) throw new Error(prodDelErr.message);
+
+    return NextResponse.json({ success: true, deletedCount: uniqueIds.length });
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Delete failed." },

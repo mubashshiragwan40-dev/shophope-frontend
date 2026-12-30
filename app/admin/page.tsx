@@ -536,6 +536,10 @@ export default function AdminDashboardPage(): ReactNode {
   const [loadingProducts, setLoadingProducts] = useState<boolean>(false);
   const [productSearch, setProductSearch] = useState<string>("");
   const [productFilter, setProductFilter] = useState<"all" | "low_stock" | "hidden">("all");
+  const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
+  const [productPageSize, setProductPageSize] = useState<number>(20);
+  const [productPage, setProductPage] = useState<number>(1);
+  const [bulkDeletingProducts, setBulkDeletingProducts] = useState<boolean>(false);
 
   // Add Product form state
   const [pName, setPName] = useState<string>("");
@@ -712,7 +716,6 @@ export default function AdminDashboardPage(): ReactNode {
     }
   };
 
-  // Extract images from direct files, folders, and .zip archives, then upload to WebP + R2
   const handleBulkMediaInput = async (incomingFiles: FileList | File[]): Promise<void> => {
     const rawList = Array.from(incomingFiles);
     if (rawList.length === 0) return;
@@ -759,7 +762,6 @@ export default function AdminDashboardPage(): ReactNode {
 
       setBulkProgress({ done: 0, total: extractedImages.length });
 
-      // Upload in parallel batches of 4 for fast throughput without overloading server
       const CONCURRENCY = 4;
       let completed = 0;
 
@@ -841,11 +843,9 @@ export default function AdminDashboardPage(): ReactNode {
     setBannerMsg(null);
 
     try {
-      // Build lookup map: normalized base filename -> array of R2 URLs (supports SKU-1, SKU-2 or exact SKU)
       const urlMap = new Map<string, string[]>();
       for (const r of validRows) {
         const keys = new Set<string>([r.baseKey]);
-        // Also strip trailing -1, _1, (1) suffixes so "SH-ABAYA-01-1.png" matches SKU "SH-ABAYA-01"
         const strippedSuffix = r.baseKey.replace(/[-_](\d+)$/, "").replace(/\s*\(\d+\)$/, "").trim();
         if (strippedSuffix) keys.add(strippedSuffix);
 
@@ -1246,15 +1246,17 @@ export default function AdminDashboardPage(): ReactNode {
     setBannerMsg(null);
     setErrorMsg(null);
     try {
+      const parsedStock = editStock !== "" ? Number(editStock) : null;
       const res = await fetch("/api/admin/products", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: editingProduct.id,
           name: editName,
-          regular_price: editRegPrice ? Number(editRegPrice) : null,
-          sale_price: editSalePrice ? Number(editSalePrice) : null,
-          stock_qty: editStock ? Number(editStock) : null,
+          regular_price: editRegPrice !== "" ? Number(editRegPrice) : null,
+          sale_price: editSalePrice !== "" ? Number(editSalePrice) : null,
+          stock_qty: parsedStock,
+          in_stock: parsedStock !== null ? parsedStock > 0 : editingProduct.in_stock,
           description: editDesc,
           tags: editCategory ? [editCategory] : [],
           gallery_images: editGallery,
@@ -1267,9 +1269,9 @@ export default function AdminDashboardPage(): ReactNode {
               id: v.id,
               name: v.name,
               sku: v.sku || undefined,
-              regular_price: v.regularPrice ? Number(v.regularPrice) : null,
-              sale_price: v.salePrice ? Number(v.salePrice) : null,
-              stock_qty: v.stockQty ? Number(v.stockQty) : null,
+              regular_price: v.regularPrice !== "" ? Number(v.regularPrice) : null,
+              sale_price: v.salePrice !== "" ? Number(v.salePrice) : null,
+              stock_qty: v.stockQty !== "" ? Number(v.stockQty) : null,
               image_url: v.imageUrl || null,
               in_stock: v.inStock,
               published: v.published,
@@ -1331,10 +1333,42 @@ export default function AdminDashboardPage(): ReactNode {
 
   const handleDeleteProduct = async (prod: ProductRecord): Promise<void> => {
     if (!window.confirm(`Delete "${cleanPlainText(prod.name)}" permanently?`)) return;
+    setBannerMsg(null);
+    setErrorMsg(null);
     const res = await fetch(`/api/admin/products?id=${prod.id}`, { method: "DELETE" });
     if (res.ok) {
+      setSelectedProductIds((prev) => prev.filter((id) => id !== prod.id));
       setBannerMsg(`Deleted "${cleanPlainText(prod.name)}".`);
       await loadProducts();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErrorMsg(data.error || "Failed to delete product.");
+    }
+  };
+
+  const handleBulkDeleteProducts = async (): Promise<void> => {
+    if (selectedProductIds.length === 0) return;
+    const count = selectedProductIds.length;
+    if (!window.confirm(`Delete ${count} selected product(s) permanently?`)) return;
+
+    setBulkDeletingProducts(true);
+    setBannerMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/admin/products", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selectedProductIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Bulk delete failed.");
+      setSelectedProductIds([]);
+      setBannerMsg(`Deleted ${data.deletedCount ?? count} product(s).`);
+      await loadProducts();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Bulk delete failed.");
+    } finally {
+      setBulkDeletingProducts(false);
     }
   };
 
@@ -1358,6 +1392,33 @@ export default function AdminDashboardPage(): ReactNode {
       );
     });
   }, [products, productSearch, productFilter]);
+
+  const totalProductPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / productPageSize)
+  );
+  const safeProductPage = Math.min(productPage, totalProductPages);
+  const paginatedProducts = useMemo(() => {
+    const start = (safeProductPage - 1) * productPageSize;
+    return filteredProducts.slice(start, start + productPageSize);
+  }, [filteredProducts, safeProductPage, productPageSize]);
+
+  const allPageProductsSelected =
+    paginatedProducts.length > 0 &&
+    paginatedProducts.every((p) => selectedProductIds.includes(p.id));
+
+  const toggleSelectAllPageProducts = (): void => {
+    if (allPageProductsSelected) {
+      const pageSet = new Set(paginatedProducts.map((p) => p.id));
+      setSelectedProductIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      const merged = new Set([
+        ...selectedProductIds,
+        ...paginatedProducts.map((p) => p.id),
+      ]);
+      setSelectedProductIds(Array.from(merged));
+    }
+  };
 
   const handleCsvFileChange = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0];
@@ -1542,7 +1603,7 @@ export default function AdminDashboardPage(): ReactNode {
           </div>
         </div>
 
-        {/* Low Stock Alert Banner (Stock <= 2) */}
+        {/* Low Stock Alert Banner */}
         {lowStockProducts.length > 0 && (
           <div className="p-4 rounded-2xl bg-[#fff5f5] border border-[#feb2b2] flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs sm:text-sm text-[#c53030]">
@@ -1554,6 +1615,7 @@ export default function AdminDashboardPage(): ReactNode {
               onClick={() => {
                 setActiveTab("products");
                 setProductFilter("low_stock");
+                setProductPage(1);
               }}
               className="h-9 px-4 rounded-xl bg-[#c53030] text-white text-xs font-bold uppercase"
             >
@@ -2010,7 +2072,6 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Visual Product Picker for Upsell & Cross-Sell */}
               <div className="grid sm:grid-cols-2 gap-3">
                 <VisualProductPicker
                   label="Upsell Products (Frequently Bought Together)"
@@ -2034,7 +2095,6 @@ export default function AdminDashboardPage(): ReactNode {
                 />
               </div>
 
-              {/* Drag & Drop Multi-Image R2 Gallery */}
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -2100,7 +2160,6 @@ export default function AdminDashboardPage(): ReactNode {
                 )}
               </div>
 
-              {/* Per-Variant Builder */}
               <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-3">
                 <p className="text-xs font-bold text-[#212529]">
                   Add Size / Color Variants (Each Variant has Price, Sale, Stock, Image &amp; Status)
@@ -2235,29 +2294,68 @@ export default function AdminDashboardPage(): ReactNode {
               </button>
             </form>
 
-            {/* All Products with Search, Filter & Right-Aligned Actions */}
+            {/* All Products with Page Size, Select All & Bulk Delete */}
             <div className="bg-white border border-[#e9ecef] rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-bold text-[#212529]">
-                  All Products ({loadingProducts ? "..." : filteredProducts.length}/{products.length})
-                </h2>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 className="text-lg font-bold text-[#212529]">
+                    All Products ({loadingProducts ? "..." : filteredProducts.length}/{products.length})
+                  </h2>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#212529] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allPageProductsSelected}
+                      onChange={toggleSelectAllPageProducts}
+                      className="accent-[#e91e63]"
+                    />
+                    <span>Select Page ({paginatedProducts.length})</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={selectedProductIds.length === 0 || bulkDeletingProducts}
+                    onClick={() => void handleBulkDeleteProducts()}
+                    className="h-9 px-3.5 rounded-lg bg-[#c53030] disabled:opacity-40 text-white text-xs font-bold uppercase whitespace-nowrap"
+                  >
+                    {bulkDeletingProducts
+                      ? "Deleting..."
+                      : `Delete Selected (${selectedProductIds.length})`}
+                  </button>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
+                    onChange={(e) => {
+                      setProductSearch(e.target.value);
+                      setProductPage(1);
+                    }}
                     placeholder="Search name or SKU..."
                     className="h-9 px-3 rounded-lg border border-[#dee2e6] text-xs"
                   />
                   <select
                     value={productFilter}
-                    onChange={(e) =>
-                      setProductFilter(e.target.value as "all" | "low_stock" | "hidden")
-                    }
+                    onChange={(e) => {
+                      setProductFilter(e.target.value as "all" | "low_stock" | "hidden");
+                      setProductPage(1);
+                    }}
                     className="h-9 px-3 rounded-lg border border-[#dee2e6] text-xs bg-white"
                   >
                     <option value="all">All Products</option>
                     <option value="low_stock">Low / Out of Stock (≤ 2)</option>
                     <option value="hidden">Hidden / Unpublished</option>
+                  </select>
+                  <select
+                    value={productPageSize}
+                    onChange={(e) => {
+                      setProductPageSize(Number(e.target.value));
+                      setProductPage(1);
+                    }}
+                    className="h-9 px-3 rounded-lg border border-[#dee2e6] text-xs bg-white font-semibold"
+                  >
+                    <option value={20}>Show 20</option>
+                    <option value={30}>Show 30</option>
+                    <option value={50}>Show 50</option>
+                    <option value={100}>Show 100</option>
+                    <option value={1000}>Show All</option>
                   </select>
                   <button
                     type="button"
@@ -2270,74 +2368,120 @@ export default function AdminDashboardPage(): ReactNode {
               </div>
 
               <div className="divide-y divide-[#e9ecef]">
-                {filteredProducts.map((prod) => (
-                  <div
-                    key={prod.id}
-                    className="py-3 flex items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      {prod.primary_image ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={prod.primary_image}
-                          alt={cleanPlainText(prod.name)}
-                          className="w-12 h-12 rounded-lg object-cover border shrink-0"
+                {paginatedProducts.map((prod) => {
+                  const isSelected = selectedProductIds.includes(prod.id);
+                  return (
+                    <div
+                      key={prod.id}
+                      className={`py-3 flex items-center justify-between gap-4 ${
+                        isSelected ? "bg-[#fff5f8] -mx-2 px-2 rounded-lg" : ""
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={(e) =>
+                            setSelectedProductIds((prev) =>
+                              e.target.checked
+                                ? [...prev, prod.id]
+                                : prev.filter((x) => x !== prod.id)
+                            )
+                          }
+                          className="accent-[#e91e63] shrink-0"
                         />
-                      ) : (
-                        <div className="w-12 h-12 rounded-lg bg-[#f1f3f5] shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#212529] truncate">
-                          {cleanPlainText(prod.name)}
-                        </p>
-                        <p className="text-xs text-[#6c757d] truncate">
-                          SKU: {prod.sku} · Reg: KD {moneyNum(prod.regular_price).toFixed(3)} · Sale:{" "}
-                          {prod.sale_price ? `KD ${moneyNum(prod.sale_price).toFixed(3)}` : "—"} ·
-                          Stock: {prod.stock_qty ?? "∞"} · Variants: {prod.variations?.length || 0}
-                        </p>
+                        {prod.primary_image ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={prod.primary_image}
+                            alt={cleanPlainText(prod.name)}
+                            className="w-12 h-12 rounded-lg object-cover border shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-[#f1f3f5] shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#212529] truncate">
+                            {cleanPlainText(prod.name)}
+                          </p>
+                          <p className="text-xs text-[#6c757d] truncate">
+                            SKU: {prod.sku} · Reg: KD {moneyNum(prod.regular_price).toFixed(3)} · Sale:{" "}
+                            {prod.sale_price ? `KD ${moneyNum(prod.sale_price).toFixed(3)}` : "—"} ·
+                            Stock: {prod.stock_qty ?? "∞"} · Variants: {prod.variations?.length || 0}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(prod)}
+                          className="h-8 px-3 rounded-lg bg-[#212529] text-white text-xs font-bold whitespace-nowrap shrink-0"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleQuickProductPatch(prod, { published: !prod.published })
+                          }
+                          className={`h-8 px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${
+                            prod.published
+                              ? "bg-[#e8f5ee] text-[#198754]"
+                              : "bg-[#f8d7da] text-[#842029]"
+                          }`}
+                        >
+                          {prod.published ? "Published" : "Hidden"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleQuickProductPatch(prod, { in_stock: !prod.in_stock })
+                          }
+                          className="h-8 px-3 rounded-lg border border-[#dee2e6] text-xs font-semibold whitespace-nowrap shrink-0"
+                        >
+                          {prod.in_stock ? "In Stock" : "Out of Stock"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteProduct(prod)}
+                          className="h-8 px-3 rounded-lg bg-[#fff5f5] text-[#c53030] text-xs font-bold whitespace-nowrap shrink-0"
+                        >
+                          Delete
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(prod)}
-                        className="h-8 px-3 rounded-lg bg-[#212529] text-white text-xs font-bold whitespace-nowrap shrink-0"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleQuickProductPatch(prod, { published: !prod.published })
-                        }
-                        className={`h-8 px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${
-                          prod.published
-                            ? "bg-[#e8f5ee] text-[#198754]"
-                            : "bg-[#f8d7da] text-[#842029]"
-                        }`}
-                      >
-                        {prod.published ? "Published" : "Hidden"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleQuickProductPatch(prod, { in_stock: !prod.in_stock })
-                        }
-                        className="h-8 px-3 rounded-lg border border-[#dee2e6] text-xs font-semibold whitespace-nowrap shrink-0"
-                      >
-                        {prod.in_stock ? "In Stock" : "Out of Stock"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteProduct(prod)}
-                        className="h-8 px-3 rounded-lg bg-[#fff5f5] text-[#c53030] text-xs font-bold whitespace-nowrap shrink-0"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
+
+              {totalProductPages > 1 && (
+                <div className="flex items-center justify-between pt-3 border-t border-[#e9ecef] text-xs">
+                  <span className="text-[#6c757d]">
+                    Page <strong>{safeProductPage}</strong> of{" "}
+                    <strong>{totalProductPages}</strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeProductPage <= 1}
+                      onClick={() => setProductPage((p) => Math.max(1, p - 1))}
+                      className="h-8 px-3 rounded-lg border border-[#dee2e6] font-bold disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeProductPage >= totalProductPages}
+                      onClick={() =>
+                        setProductPage((p) => Math.min(totalProductPages, p + 1))
+                      }
+                      className="h-8 px-3 rounded-lg border border-[#dee2e6] font-bold disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2345,7 +2489,6 @@ export default function AdminDashboardPage(): ReactNode {
         {/* TAB 3: BULK CSV & BULK R2 MEDIA HUB */}
         {activeTab === "csv" && (
           <div className="space-y-6">
-            {/* Bulk CSV Importer */}
             <form
               onSubmit={handleImportSubmit}
               className="bg-white rounded-2xl border border-[#e9ecef] p-6 space-y-5"
@@ -2391,7 +2534,6 @@ export default function AdminDashboardPage(): ReactNode {
               )}
             </form>
 
-            {/* Bulk Multi-Image + Folder + .ZIP to WebP + Cloudflare R2 Uploader */}
             <div className="bg-white rounded-2xl border border-[#e9ecef] p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e9ecef] pb-3">
                 <div>
@@ -2413,7 +2555,6 @@ export default function AdminDashboardPage(): ReactNode {
                 )}
               </div>
 
-              {/* Drag & Drop Zone + Multi-File / Folder / ZIP Selectors */}
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -2498,7 +2639,6 @@ export default function AdminDashboardPage(): ReactNode {
                 )}
               </div>
 
-              {/* Action Buttons + Filename -> R2 URL Mapping Table */}
               {bulkRows.length > 0 && (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3 bg-[#f8f9fa] border border-[#dee2e6] rounded-xl p-3.5">
@@ -2686,7 +2826,6 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Visual Product Picker for Upsell & Cross-Sell in Edit Modal */}
               <div className="grid sm:grid-cols-2 gap-3">
                 <VisualProductPicker
                   label="Upsell Products"
@@ -2710,7 +2849,6 @@ export default function AdminDashboardPage(): ReactNode {
                 />
               </div>
 
-              {/* Gallery Images with Set Main Cover & Delete */}
               <div>
                 <label className="block text-[11px] font-bold uppercase text-[#495057] mb-1">
                   Gallery Images (First image is Main Cover)
@@ -2762,7 +2900,6 @@ export default function AdminDashboardPage(): ReactNode {
                 </div>
               </div>
 
-              {/* Existing Variants Grid with Aligned Columns, Gallery Picker & Single-Line Status */}
               <div className="bg-[#f8f9fa] rounded-xl p-3 space-y-2.5 overflow-x-auto">
                 <p className="text-xs font-bold text-[#212529]">
                   Variants ({editVariantsList.length})
@@ -2938,7 +3075,6 @@ export default function AdminDashboardPage(): ReactNode {
                   </div>
                 ))}
 
-                {/* Add New Variant inside Edit Modal */}
                 <div className="pt-2 border-t border-[#e9ecef] grid sm:grid-cols-5 gap-2">
                   <input
                     placeholder="New Color/Size (e.g. Black - XL)"
