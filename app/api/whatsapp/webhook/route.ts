@@ -3,9 +3,6 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-
 interface WaContact {
   wa_id?: string;
   profile?: {

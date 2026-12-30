@@ -3,9 +3,6 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_GRAPH_VERSION =
   process.env.META_WA_GRAPH_VERSION?.trim() || "v21.0";
