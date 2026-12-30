@@ -98,7 +98,7 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
   const [sendingTemplate, setSendingTemplate] = useState<boolean>(false);
   const [templateError, setTemplateError] = useState<string>("");
 
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [nowMs, setNowMs] = useState<number>(0);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
