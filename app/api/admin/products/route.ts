@@ -228,6 +228,7 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       tags?: string[];
       upsell_ids?: number[];
       cross_sell_ids?: number[];
+      deletedVariationIds?: number[];
       updatedVariations?: Array<{
         id: number;
         name: string;
@@ -314,6 +315,26 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     }
 
     let touchedVariations = false;
+
+    const deletedIds = Array.from(
+      new Set(
+        (body.deletedVariationIds || [])
+          .map((n) => Number(n))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      )
+    );
+    if (deletedIds.length > 0) {
+      touchedVariations = true;
+      const { error: delVarErr } = await supabase
+        .from("product_variations")
+        .delete()
+        .eq("product_id", body.id)
+        .in("id", deletedIds);
+      if (delVarErr) {
+        throw new Error(`Variant delete failed: ${delVarErr.message}`);
+      }
+    }
+
     if (Array.isArray(body.updatedVariations) && body.updatedVariations.length > 0) {
       touchedVariations = true;
       for (const v of body.updatedVariations) {
@@ -358,6 +379,16 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       if (nvErr) throw new Error(`New variant insert failed: ${nvErr.message}`);
     }
 
+    if (touchedVariations) {
+      const { count: remainingVars } = await supabase
+        .from("product_variations")
+        .select("id", { count: "exact", head: true })
+        .eq("product_id", body.id);
+      if ((remainingVars ?? 0) === 0) {
+        patch.product_type = "simple";
+      }
+    }
+
     const { data: updated, error } = await supabase
       .from("products")
       .update(patch)
@@ -369,7 +400,6 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       throw new Error(error?.message || "Failed to update product.");
     }
 
-    // Re-sync variable product summary if variations changed
     if (touchedVariations || existing.product_type === "variable") {
       try {
         await supabase.rpc("sync_variable_product_summary", { p_product_id: body.id });

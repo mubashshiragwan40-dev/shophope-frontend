@@ -522,6 +522,7 @@ export default function AdminDashboardPage(): ReactNode {
   const [editUpsellIds, setEditUpsellIds] = useState<number[]>([]);
   const [editCrossSellIds, setEditCrossSellIds] = useState<number[]>([]);
   const [editVariantsList, setEditVariantsList] = useState<DraftVariantRow[]>([]);
+  const [editDeletedVariantIds, setEditDeletedVariantIds] = useState<number[]>([]);
   const [editNewVarName, setEditNewVarName] = useState<string>("");
   const [editNewVarPrice, setEditNewVarPrice] = useState<string>("");
   const [editNewVarSalePrice, setEditNewVarSalePrice] = useState<string>("");
@@ -1164,6 +1165,7 @@ export default function AdminDashboardPage(): ReactNode {
 
     setEditUpsellIds(prod.meta?.upsell_ids || []);
     setEditCrossSellIds(prod.meta?.cross_sell_ids || []);
+    setEditDeletedVariantIds([]);
 
     setEditVariantsList(
       (prod.variations || []).map((v) => ({
@@ -1185,6 +1187,17 @@ export default function AdminDashboardPage(): ReactNode {
     setEditNewVarSalePrice("");
     setEditNewVarStock("5");
     setEditNewVarImage("");
+  };
+
+  const handleRemoveEditVariant = (idx: number): void => {
+    const target = editVariantsList[idx];
+    if (!target) return;
+    if (typeof target.id === "number") {
+      setEditDeletedVariantIds((prev) =>
+        prev.includes(target.id!) ? prev : [...prev, target.id!]
+      );
+    }
+    setEditVariantsList((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleSaveEditModal = async (e: FormEvent): Promise<void> => {
@@ -1211,6 +1224,7 @@ export default function AdminDashboardPage(): ReactNode {
           primary_image: editGallery[0] || null,
           upsell_ids: editUpsellIds,
           cross_sell_ids: editCrossSellIds,
+          deletedVariationIds: editDeletedVariantIds,
           updatedVariations: editVariantsList
             .filter((v): v is DraftVariantRow & { id: number } => typeof v.id === "number")
             .map((v) => ({
@@ -1245,6 +1259,7 @@ export default function AdminDashboardPage(): ReactNode {
       if (!res.ok) throw new Error(data.error || "Failed to save changes");
       setBannerMsg(`Saved changes for "${cleanPlainText(editName)}".`);
       setEditingProduct(null);
+      setEditDeletedVariantIds([]);
       await loadProducts();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save changes.");
@@ -2854,19 +2869,19 @@ export default function AdminDashboardPage(): ReactNode {
                   Variants ({editVariantsList.length})
                 </p>
 
-                <div className="min-w-[820px] grid grid-cols-[2fr_85px_85px_75px_1.8fr_auto] gap-2 px-2.5 text-[10px] font-bold uppercase text-[#6c757d]">
+                <div className="min-w-[890px] grid grid-cols-[2fr_85px_85px_75px_1.8fr_auto] gap-2 px-2.5 text-[10px] font-bold uppercase text-[#6c757d]">
                   <span>VARIANT / COLOR</span>
                   <span>REG KD</span>
                   <span>SALE KD</span>
                   <span>STOCK</span>
                   <span>IMAGE (THUMB + URL)</span>
-                  <span>STATUS</span>
+                  <span>STATUS / ACTION</span>
                 </div>
 
                 {editVariantsList.map((ev, idx) => (
                   <div
                     key={ev.tempId}
-                    className="min-w-[820px] bg-white border border-[#dee2e6] rounded-lg p-2.5 grid grid-cols-[2fr_85px_85px_75px_1.8fr_auto] gap-2 items-center text-xs"
+                    className="min-w-[890px] bg-white border border-[#dee2e6] rounded-lg p-2.5 grid grid-cols-[2fr_85px_85px_75px_1.8fr_auto] gap-2 items-center text-xs"
                   >
                     <input
                       aria-label="Variant color or size"
@@ -3019,6 +3034,13 @@ export default function AdminDashboardPage(): ReactNode {
                         }`}
                       >
                         {ev.published ? "Visible" : "Hidden"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveEditVariant(idx)}
+                        className="h-7 px-2.5 rounded bg-[#fff5f5] text-[#c53030] text-[10px] font-bold whitespace-nowrap shrink-0 hover:bg-[#ffe3e3]"
+                      >
+                        Delete
                       </button>
                     </div>
                   </div>
