@@ -132,6 +132,24 @@ function moneyNum(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function getDisplayStock(prod: ProductRecord): string {
+  const vars = prod.variations || [];
+  if (vars.length > 0) {
+    const withQty = vars.filter(
+      (v) => v.stock_qty !== null && v.stock_qty !== undefined && Number.isFinite(Number(v.stock_qty))
+    );
+    if (withQty.length > 0) {
+      const total = withQty.reduce((sum, v) => sum + Number(v.stock_qty || 0), 0);
+      return String(total);
+    }
+    if (prod.stock_qty !== null && prod.stock_qty !== undefined) {
+      return String(prod.stock_qty);
+    }
+    return "∞";
+  }
+  return prod.stock_qty !== null && prod.stock_qty !== undefined ? String(prod.stock_qty) : "∞";
+}
+
 function phoneDigits(raw: string | undefined): string {
   const d = String(raw || "").replace(/\D/g, "");
   return d.length >= 8 ? d.slice(-8) : d;
@@ -273,17 +291,8 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
       padding-bottom: 4px;
       gap: 6px;
     }
-    .store-name {
-      font-size: 12px;
-      font-weight: 800;
-      white-space: normal;
-      word-break: break-word;
-    }
-    .store-phone {
-      font-size: 10px;
-      font-weight: 700;
-      white-space: nowrap;
-    }
+    .store-name { font-size: 12px; font-weight: 800; white-space: normal; word-break: break-word; }
+    .store-phone { font-size: 10px; font-weight: 700; white-space: nowrap; }
     .order-banner {
       display: flex;
       justify-content: space-between;
@@ -294,58 +303,15 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
       border-radius: 4px;
       margin-top: 5px;
     }
-    .order-tag {
-      font-size: 9.5px;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-    }
-    .order-num {
-      font-size: 15px;
-      font-weight: 900;
-      font-family: monospace;
-      white-space: normal;
-      word-break: break-word;
-    }
-    .customer-box {
-      font-size: 10px;
-      line-height: 1.32;
-      border-bottom: 1px dashed #374151;
-      padding: 5px 0;
-      white-space: normal;
-      word-break: break-word;
-    }
+    .order-tag { font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; }
+    .order-num { font-size: 15px; font-weight: 900; font-family: monospace; white-space: normal; word-break: break-word; }
+    .customer-box { font-size: 10px; line-height: 1.32; border-bottom: 1px dashed #374151; padding: 5px 0; white-space: normal; word-break: break-word; }
     .customer-box > div { margin-bottom: 2px; }
     .pin-line { font-size: 9.5px; word-break: break-all; }
-    .items-box {
-      font-size: 10px;
-      line-height: 1.25;
-      padding-top: 4px;
-      white-space: normal;
-      word-break: break-word;
-    }
-    .items-title {
-      font-weight: 800;
-      text-transform: uppercase;
-      font-size: 9.5px;
-      margin-bottom: 3px;
-      border-bottom: 1px solid #d1d5db;
-      padding-bottom: 2px;
-    }
-    .item-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 6px;
-      padding: 1.5px 0;
-      border-bottom: 1px dotted #e5e7eb;
-    }
-    .item-name {
-      flex: 1;
-      font-size: 10px;
-      line-height: 1.22;
-      white-space: normal;
-      word-break: break-word;
-    }
+    .items-box { font-size: 10px; line-height: 1.25; padding-top: 4px; white-space: normal; word-break: break-word; }
+    .items-title { font-weight: 800; text-transform: uppercase; font-size: 9.5px; margin-bottom: 3px; border-bottom: 1px solid #d1d5db; padding-bottom: 2px; }
+    .item-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; padding: 1.5px 0; border-bottom: 1px dotted #e5e7eb; }
+    .item-name { flex: 1; font-size: 10px; line-height: 1.22; white-space: normal; word-break: break-word; }
     .sku { color: #4b5563; font-size: 9px; }
     .item-qty { white-space: nowrap; font-size: 10px; }
     .cod-box {
@@ -359,28 +325,12 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
       break-inside: avoid;
       page-break-inside: avoid;
     }
-    .cod-label {
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.04em;
-    }
-    .cod-amount {
-      font-size: 15px;
-      font-weight: 900;
-      white-space: nowrap;
-    }
+    .cod-label { font-size: 10px; font-weight: 800; letter-spacing: 0.04em; }
+    .cod-amount { font-size: 15px; font-weight: 900; white-space: nowrap; }
     @media print {
       @page { size: 4in 6in; margin: 0; }
       html, body { background: #ffffff; padding: 0; margin: 0; }
-      .label-sheet {
-        margin: 0;
-        width: 4in;
-        height: 6in;
-        padding: 12px;
-        border: 1.5px solid #000000;
-        break-inside: avoid;
-        page-break-inside: avoid;
-      }
+      .label-sheet { margin: 0; width: 4in; height: 6in; padding: 12px; border: 1.5px solid #000000; break-inside: avoid; page-break-inside: avoid; }
       .page-break { break-after: page; page-break-after: always; }
     }
   </style>
@@ -389,9 +339,7 @@ function buildThermalLabelsPopupHtml(list: OrderRecord[]): string {
   ${cardsHtml}
   <script>
     window.addEventListener("load", function () {
-      setTimeout(function () {
-        window.print();
-      }, 150);
+      setTimeout(function () { window.print(); }, 150);
     });
   </script>
 </body>
@@ -537,7 +485,7 @@ export default function AdminDashboardPage(): ReactNode {
   const [productSearch, setProductSearch] = useState<string>("");
   const [productFilter, setProductFilter] = useState<"all" | "low_stock" | "hidden">("all");
   const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
-  const [productPageSize, setProductPageSize] = useState<number>(20);
+  const [productPageSize, setProductPageSize] = useState<number>(10);
   const [productPage, setProductPage] = useState<number>(1);
   const [bulkDeletingProducts, setBulkDeletingProducts] = useState<boolean>(false);
 
@@ -2294,7 +2242,7 @@ export default function AdminDashboardPage(): ReactNode {
               </button>
             </form>
 
-            {/* All Products with Page Size, Select All & Bulk Delete */}
+            {/* All Products with Default 10, Select Page, Bulk Delete & Variant Total Stock */}
             <div className="bg-white border border-[#e9ecef] rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-3">
@@ -2351,6 +2299,7 @@ export default function AdminDashboardPage(): ReactNode {
                     }}
                     className="h-9 px-3 rounded-lg border border-[#dee2e6] text-xs bg-white font-semibold"
                   >
+                    <option value={10}>Show 10</option>
                     <option value={20}>Show 20</option>
                     <option value={30}>Show 30</option>
                     <option value={50}>Show 50</option>
@@ -2407,7 +2356,7 @@ export default function AdminDashboardPage(): ReactNode {
                           <p className="text-xs text-[#6c757d] truncate">
                             SKU: {prod.sku} · Reg: KD {moneyNum(prod.regular_price).toFixed(3)} · Sale:{" "}
                             {prod.sale_price ? `KD ${moneyNum(prod.sale_price).toFixed(3)}` : "—"} ·
-                            Stock: {prod.stock_qty ?? "∞"} · Variants: {prod.variations?.length || 0}
+                            Stock: {getDisplayStock(prod)} · Variants: {prod.variations?.length || 0}
                           </p>
                         </div>
                       </div>
