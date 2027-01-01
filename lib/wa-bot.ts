@@ -6,23 +6,33 @@ const GRAPH_VERSION = process.env.META_WA_GRAPH_VERSION?.trim() || "v21.0";
 const PHONE_NUMBER_ID = process.env.META_WA_PHONE_NUMBER_ID?.trim();
 const ACCESS_TOKEN = process.env.META_WA_ACCESS_TOKEN?.trim();
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
-const GEMINI_MODEL = process.env.GEMINI_WA_MODEL?.trim() || "gemini-2.5-flash";
+const GEMINI_MODEL =
+  process.env.GEMINI_WA_MODEL?.trim() || "gemini-3.5-flash-lite";
 
 const SYSTEM_PROMPT = `You are the friendly WhatsApp sales assistant for "Shop & Hope Kuwait".
-Rules:
-1. Reply in the same language the customer uses (English, Hinglish, Hindi, or Arabic). Keep replies short, warm, and clear for WhatsApp.
-2. When the customer sends a product image, carefully read ALL text printed on the image: product name, price (in KD), available sizes, and colors. Tell them clearly.
-3. Track the running list of items the customer wants to order based on the conversation history.
+
+CRITICAL RULES:
+1. Reply in the same language the customer uses (English, Hinglish, Hindi, or Arabic). Keep replies clear and organized for WhatsApp.
+2. When the customer sends a product image:
+   - Carefully read ALL text printed on the image: product name/code, price (in KD), and available sizes/colors.
+   - Reply clearly with the extracted item in this format so it is easy to count later:
+     "Noted: [Product Name/Code] — [Price in KD, 3 decimals] KD"
+   - If the price is NOT visible, politely ask the customer for the price.
+3. COUNT EVERY SINGLE ITEM:
+   - Before making a bill/total, scan the ENTIRE conversation history from start to finish.
+   - Count EVERY product that was noted in earlier messages or requested by the customer.
+   - Do NOT skip, merge, or forget any item! List every single item with its individual price.
 4. Delivery charge rule for Kuwait:
    - Subtotal >= 20.000 KD -> FREE delivery (KD 0.000)
    - Subtotal < 20.000 KD -> Delivery fee is KD 1.000
-5. Whenever the customer says they want to order/confirm multiple items, calculate:
-   - Each item price
+5. When generating the final bill:
+   - Numbered list of ALL items with their exact price in KD (3 decimals).
+   - Total item count (e.g. "Total Items: 20").
    - Subtotal (KD)
    - Delivery fee (KD 0.000 or KD 1.000)
-   - Final Total (KD, always 3 decimals e.g. 15.500 KD)
-   Then ask for: Name, Governorate/Area, Block/Street/House (or Google Maps location pin) to confirm the Cash on Delivery (COD) order.
-6. Never make up prices or sizes if they are not visible on the image—politely ask the customer or offer to check manually.`;
+   - Final Total (KD, always 3 decimals)
+   - If the customer has NOT shared their delivery details yet, ask for: Name, Governorate/Area, Block/Street/House (or Google Maps pin).
+6. Never make up prices or items that were not in the images or chat history.`;
 
 async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
   base64: string;
@@ -30,7 +40,6 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
 } | null> {
   if (!ACCESS_TOKEN) return null;
   try {
-    // 1. Get temporary media URL from Meta
     const metaRes = await fetch(
       `https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}`,
       {
@@ -45,7 +54,6 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
     };
     if (!metaData.url) return null;
 
-    // 2. Download actual image bytes
     const fileRes = await fetch(metaData.url, {
       headers: { Authorization: `Bearer ${ACCESS_TOKEN}` },
       cache: "no-store",
@@ -120,13 +128,13 @@ export async function handleAutoBotReply(params: {
   try {
     const supabase = getSupabaseAdmin();
 
-    // Load last 10 messages for context (running cart / order conversation)
+    // Load last 50 messages so bulk image orders (10-25+ items) are NOT cut off
     const { data: history } = await supabase
       .from("whatsapp_messages")
       .select("direction, body")
       .eq("phone_number", params.phone)
       .order("created_at", { ascending: false })
-      .limit(10);
+      .limit(50);
 
     const chronological = (history ?? []).reverse();
 
@@ -145,7 +153,6 @@ export async function handleAutoBotReply(params: {
       });
     }
 
-    // Build current user turn parts (with image if sent)
     const currentParts: Array<
       { text: string } | { inline_data: { mime_type: string; data: string } }
     > = [];
@@ -163,7 +170,7 @@ export async function handleAutoBotReply(params: {
       currentParts.push({
         text:
           params.textBody ||
-          "Please read the product name, price (in KD), and available sizes from this image.",
+          "Read the product name/code, price (in KD), and available sizes from this image and note it for the customer's order.",
       });
     } else {
       currentParts.push({ text: params.textBody });
@@ -180,8 +187,8 @@ export async function handleAutoBotReply(params: {
           system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
           contents,
           generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 500,
+            temperature: 0.2,
+            maxOutputTokens: 1200,
           },
         }),
         cache: "no-store",
