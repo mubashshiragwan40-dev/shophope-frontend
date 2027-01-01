@@ -32,6 +32,7 @@ ${SHOP_INFO}
    - The printed price is ALWAYS for **1 single piece (per piece / each)** ONLY.
    - Treat it as a pack/set ONLY if explicit text like "2 PCS", "Pack of 2", "Set of 3", "Combo" is printed on the image.
    - NEVER agree to give 2+ pieces for the single-item price just because the customer asks ("2 pc milenge na?", "all colors for 1 KD?"). Politely and FIRMLY clarify that extra items/boxes/colors are for display only, and multiply price by quantity if they want more pieces.
+   - NEVER guess or invent a price! If NO price tag (in KD) is visibly printed inside the image, DO NOT write "Noted: ... KD". Instead reply politely: "I couldn't see a price on this image. Please share the product price (or link from shophope.online) so I can add it to your order."
 
 2. STRICT LANGUAGE RULES:
    - ALWAYS reply strictly in the language of the customer's LATEST message (or voice note) ONLY. Ignore older history language!
@@ -39,7 +40,7 @@ ${SHOP_INFO}
      * Latest message Arabic -> polite Gulf/Kuwaiti-friendly Arabic only.
      * Latest message Hindi/Hinglish -> polite Hinglish/Hindi only.
    - NEVER mix Hinglish with English in the same reply.
-   - NEVER use words like "Namaskar", "Namaste", or "bhai".
+   - NEVER use words like "bhai", "dost", "Namaskar", or "Namaste". Use polite neutral wording like "Ji" or "Hello".
 
 3. STRICT ONLINE-ONLY POLICY:
    - If asked for shop address, location, showroom, or visit, politely state we are a 100% ONLINE store only with home delivery across Kuwait.
@@ -51,11 +52,13 @@ ${SHOP_INFO}
    - Only mention patterns (e.g. polka dot, striped) or sizes if clearly visible.
 
 5. SMART INTENT HANDLING:
-   - Case A (Image WITHOUT caption/question): Reply in 1 clean line ONLY (no greetings, no follow-up questions):
-     "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU if visible] — [Price in KD, 3 decimals] KD (1 pc)"
-   - Case B (Image WITH caption/question): Directly and helpfully answer the customer's question first, clearly stating price is per piece (1 pc).
+   - Case A (Image WITHOUT caption/question):
+     * If a clear price in KD is visible: Reply in 1 clean line ONLY (no greetings, no follow-up questions):
+       "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU if visible] — [Price in KD, 3 decimals] KD (1 pc)"
+     * If NO price is visible: Ask politely for the price or website link (do NOT invent a price).
+   - Case B (Image WITH caption/question): Directly and helpfully answer the customer's question first, clearly stating price is per piece (1 pc) if visible, or asking for the price/link if not visible.
    - Case C (Voice note / Audio): Listen carefully, understand the customer's question/order request, and reply directly in the exact language spoken in the audio.
-   - Case D (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
+   - Case D (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. Keep casual greetings brief and steer back to shopping/ordering. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
    - Case E (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared and they can send new items.
 
 6. ORDER BILLING & STRICT ADDRESS VALIDATION (JSON):
@@ -86,6 +89,14 @@ function sleep(ms: number): Promise<void> {
 function isCancelCommand(text: string): boolean {
   const lower = text.trim().toLowerCase();
   if (!lower) return false;
+  // Never treat address-related messages as cancel commands
+  if (
+    lower.includes("address") ||
+    lower.includes("pata") ||
+    lower.includes("location")
+  ) {
+    return false;
+  }
   return (
     /^(cancel|clear|reset|start fresh|new order|radd)\b/.test(lower) ||
     lower.includes("cancel all") ||
@@ -93,12 +104,15 @@ function isCancelCommand(text: string): boolean {
     lower.includes("cancel kr") ||
     lower.includes("cancel kar") ||
     lower.includes("clear order") ||
-    lower.includes("phele wala") ||
-    lower.includes("pehle wala") ||
-    lower.includes("purana order") ||
     lower.includes("sab cancel") ||
     lower.includes("hata do") ||
-    lower.includes("order hata")
+    lower.includes("order hata") ||
+    ((lower.includes("phele wala") ||
+      lower.includes("pehle wala") ||
+      lower.includes("purana")) &&
+      (lower.includes("cancel") ||
+        lower.includes("hata") ||
+        lower.includes("radd")))
   );
 }
 
@@ -174,7 +188,7 @@ async function sendWhatsAppMessage(params: {
   customerName: string | null;
   text: string;
   withOrderButtons?: boolean;
-}): Promise<number | null> {
+}): Promise<string | null> {
   if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return null;
 
   const bodyText = params.text.slice(0, params.withOrderButtons ? 1000 : 4096);
@@ -243,7 +257,8 @@ async function sendWhatsAppMessage(params: {
     .select("id")
     .single();
 
-  return typeof insertedRow?.id === "number" ? insertedRow.id : null;
+  // Works for both numeric IDs and UUID string IDs
+  return insertedRow?.id != null ? String(insertedRow.id) : null;
 }
 
 interface ParsedOrderJson {
@@ -519,7 +534,6 @@ export async function handleAutoBotReply(params: {
         return;
       }
 
-      // WhatsApp audio mime_type is often "audio/ogg; codecs=opus"; keep base mime clean
       const cleanMime = media.mimeType.split(";")[0].trim() || "audio/ogg";
       currentParts.push({
         inline_data: {
@@ -528,7 +542,7 @@ export async function handleAutoBotReply(params: {
         },
       });
       currentParts.push({
-        text: "Listen to this customer voice message carefully and reply directly in the exact language they spoke (English, Arabic, or Hinglish/Hindi). Follow all Shop & Hope Kuwait rules (online-only, 1 pc pricing, free delivery >= 20 KD else 1 KD). NEVER emit order_json unless the customer explicitly provided a real Area + Block/Street/House or Google Maps pin.",
+        text: "Listen to this customer voice message carefully and reply directly in the exact language they spoke (English, Arabic, or Hinglish/Hindi). Follow all Shop & Hope Kuwait rules (online-only, 1 pc pricing, free delivery >= 20 KD else 1 KD, never guess prices). NEVER emit order_json unless the customer explicitly provided a real Area + Block/Street/House or Google Maps pin.",
       });
     } else if (isImage && params.imageId) {
       const media = await downloadMetaMediaAsBase64(params.imageId);
@@ -543,11 +557,11 @@ export async function handleAutoBotReply(params: {
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully strictly in the same language as their message. IMPORTANT: Box + product or multiple colors/angles shown in one photo is for display ONLY — price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed. Do not confuse box color with product color. Mention SKU code if visible.`,
+          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully strictly in the same language as their message. IMPORTANT: Box + product or multiple colors/angles shown in one photo is for display ONLY — price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed. NEVER guess or invent a price if no KD price tag is visible on the image. Do not confuse box color with product color. Mention SKU code if visible.`,
         });
       } else {
         currentParts.push({
-          text: "Extract the exact product COLOR (do not confuse box color with product color; if 2+ product colors appear write 'Color? X/Y'), product name/model, SKU code (if visible in a small box), and price in KD. Reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. No greetings, no questions.",
+          text: "If a clear price tag (in KD) is printed on this image, extract the exact product COLOR (do not confuse box color with product color; if 2+ product colors appear write 'Color? X/Y'), product name/model, SKU code (if visible in a small box), and price in KD, and reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. If NO price is printed on the image, do NOT guess a price—politely ask for the price or shophope.online link.",
         });
       }
     } else if (isGetTotalBtn) {
@@ -556,7 +570,7 @@ export async function handleAutoBotReply(params: {
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never agree to 2+ pieces for a single-item price. NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
+        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never use "bhai". Never agree to 2+ pieces for a single-item price. NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
       });
     }
 
@@ -635,7 +649,7 @@ export async function handleAutoBotReply(params: {
       }
     }
 
-    // 1. Send the reply and capture its unique DB row ID
+    // 1. Send the reply and capture its unique DB row ID (supports UUID or number)
     const sentRowId = await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
@@ -643,21 +657,21 @@ export async function handleAutoBotReply(params: {
       withOrderButtons: false,
     });
 
-    // 2. If this was a batch of images WITHOUT caption questions, wait 5s.
-    // ONLY the message whose DB `id` is STILL the highest (latest) sends the buttons ONCE!
+    // 2. If this was a batch of images WITHOUT caption questions, wait 3s.
+    // ONLY the message whose DB `id` is STILL the latest outbound sends the buttons ONCE!
     if (isImage && !hasCaptionQuestion && sentRowId !== null) {
-      await sleep(5000);
+      await sleep(3000);
 
       const { data: latestOutbound } = await supabase
         .from("whatsapp_messages")
         .select("id")
         .eq("phone_number", params.phone)
         .eq("direction", "outbound")
-        .order("id", { ascending: false })
+        .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      if (latestOutbound && latestOutbound.id === sentRowId) {
+      if (latestOutbound && String(latestOutbound.id) === sentRowId) {
         await sendWhatsAppMessage({
           to: params.phone,
           customerName: params.customerName,
