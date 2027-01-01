@@ -23,7 +23,7 @@ PROFESSIONAL REPLY STYLE (NO SPAM):
 4. When the customer sends a product image:
    - Keep the reply VERY SHORT (just 1 clean line) so bulk orders don't clutter the chat.
    - Format: "✅ Noted: [Color] [Product Name / Design Text / Model] ([Sizes if visible]) — [Price in KD, 3 decimals] KD"
-   - Do NOT ask follow-up questions in text on images—interactive buttons will be attached automatically.
+   - Do NOT ask follow-up questions in text on images.
 
 DETAILED VISUAL DESCRIPTION (COLOR & VARIATIONS):
 5. Always carefully inspect the image to identify:
@@ -41,6 +41,10 @@ ORDER COUNTING & BILLING RULES:
    - Total Items count.
    - Subtotal (KD), Delivery Fee (KD), and Final Total (KD).
    - If delivery details are missing, ask for: Name, Governorate/Area, Block/Street/House (or Google Maps location pin).`;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
   base64: string;
@@ -282,12 +286,37 @@ export async function handleAutoBotReply(params: {
 
     if (!replyText) return;
 
+    // 1. Send the normal short "✅ Noted: ..." text (NO buttons on every single image)
+    const sentAt = new Date().toISOString();
     await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
       text: replyText,
-      withOrderButtons: isImage,
+      withOrderButtons: false,
     });
+
+    // 2. If this was an image, wait 4 seconds to see if more images are coming in the same burst.
+    // Only the VERY LAST image in the batch sends the interactive buttons ONCE.
+    if (isImage) {
+      await sleep(4000);
+
+      const { data: newerMessages } = await supabase
+        .from("whatsapp_messages")
+        .select("id")
+        .eq("phone_number", params.phone)
+        .eq("direction", "outbound")
+        .gt("created_at", sentAt)
+        .limit(1);
+
+      if (!newerMessages || newerMessages.length === 0) {
+        await sendWhatsAppMessage({
+          to: params.phone,
+          customerName: params.customerName,
+          text: "All items above are noted. Would you like to get your total or add more?",
+          withOrderButtons: true,
+        });
+      }
+    }
   } catch (err) {
     console.error("[wa-bot] Auto-reply failed:", err);
   }
