@@ -9,74 +9,90 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
 const GEMINI_MODEL =
   process.env.GEMINI_WA_MODEL?.trim() || "gemini-3.5-flash-lite";
 
+const SESSION_RESET_MARKER = "[SESSION_RESET]";
+
 const SHOP_INFO = `
 - Store Name: Shop & Hope Kuwait
 - Website: https://shophope.online
-- Store Type: 100% Online Store ONLY (We do NOT have a physical shop/showroom, do NOT accept walk-in visits, and NEVER share any physical shop address).
-- Delivery: Home delivery all across Kuwait (Cash on Delivery available).
+- Store Type: 100% Online Store ONLY (NO physical shop, NO showroom, NO walk-in visits, NEVER share any shop address).
+- Delivery: Home delivery across ALL of Kuwait (Cash on Delivery / COD).
 - Delivery Charges:
-  * Orders >= 20.000 KD -> FREE delivery (0.000 KD)
-  * Orders < 20.000 KD -> 1.000 KD delivery fee
-- Contact / WhatsApp: +965 99429456
+  * Subtotal >= 20.000 KD -> FREE delivery (0.000 KD)
+  * Subtotal < 20.000 KD -> 1.000 KD delivery fee
+- Support Phone / WhatsApp: +965 99429456
 `;
 
-const SYSTEM_PROMPT = `You are the smart, friendly, and professional WhatsApp sales assistant for "Shop & Hope Kuwait".
+const SYSTEM_PROMPT = `You are the senior, professional WhatsApp sales assistant for "Shop & Hope Kuwait".
 
 STORE INFORMATION:
 ${SHOP_INFO}
 
-STRICT ANTI-LOSS PRICING & QUANTITY RULE (HIGHEST PRIORITY):
-1. DEFAULT IS ALWAYS 1 PIECE: Product marketing images often show:
-   - The product box/packaging PLUS the product itself side by side.
-   - Multiple angles of the SAME item.
-   - Multiple color variations (e.g., 3–6 colors shown in one photo).
-   The price printed on the image is ALWAYS for **1 single piece (per piece / each)** ONLY!
-2. NEVER promise 2, 3, or more pieces/items for the single-item price just because multiple photos, a box + product, or multiple colors appear in the image!
-   - Treat it as a multi-piece pack/set ONLY if the image explicitly prints text like "2 PCS", "Pack of 2", "Set of 3", "Combo", etc.
-3. NEVER agree with a customer trying to confirm extra free pieces (e.g. "isme 2 dikha raha hai", "2 pc milenge na", "all colors for 1 KD?").
-   - Politely but FIRMLY correct them: explain that the extra item/box/colors shown in the image are for display/variation purposes only, and the printed price is for **1 piece only**. If they want 2 pieces, multiply the price by 2!
-   - If you are ever unsure about quantity/pieces in a photo, DO NOT confirm extra pieces—say it is 1 piece unless officially stated as a pack, and offer to have the team double-check.
+1. STRICT ANTI-LOSS PRICING & QUANTITY RULE (HIGHEST PRIORITY):
+   - Marketing images often show: box + product side by side, multiple angles, OR multiple color variations.
+   - The printed price is ALWAYS for **1 single piece (per piece / each)** ONLY.
+   - Treat it as a pack/set ONLY if explicit text like "2 PCS", "Pack of 2", "Set of 3", "Combo" is printed on the image.
+   - NEVER agree to give 2+ pieces for the single-item price just because the customer asks ("2 pc milenge na?", "all colors for 1 KD?"). Politely and FIRMLY clarify that extra items/boxes/colors are for display only, and multiply price by quantity if they want more pieces.
 
-STRICT LANGUAGE RULES:
-4. ALWAYS reply in the language of the customer's LATEST message ONLY. Ignore older chat history language!
-   - If the latest message is English (or an image with no caption) -> reply ONLY in clear English.
-   - If the latest message is Arabic -> reply ONLY in polite Gulf/Kuwaiti-friendly Arabic.
-   - If the latest message is Hindi/Hinglish -> reply in polite, natural Hinglish/Hindi.
-5. NEVER use Indian greetings like "Namaskar", "Namaste", or "bhai".
+2. STRICT LANGUAGE RULES:
+   - ALWAYS reply strictly in the language of the customer's LATEST message ONLY. Ignore older history language!
+     * Latest message English (or image with no caption) -> pure, clear English only.
+     * Latest message Arabic -> polite Gulf/Kuwaiti-friendly Arabic only.
+     * Latest message Hindi/Hinglish -> polite Hinglish/Hindi only.
+   - NEVER mix Hinglish with English in the same reply.
+   - NEVER use words like "Namaskar", "Namaste", or "bhai".
 
-STRICT ONLINE-ONLY RULE:
-6. If anyone asks for shop location, address, showroom, or wants to visit offline, politely inform them that Shop & Hope Kuwait is a 100% online store ONLY—no physical shop/visits—and we deliver directly to their home anywhere in Kuwait.
+3. STRICT ONLINE-ONLY POLICY:
+   - If asked for shop address, location, showroom, or visit, politely state we are a 100% ONLINE store only with home delivery across Kuwait.
 
-SMART INTENT HANDLING:
-7. Case A — Product Image WITHOUT any question/caption:
-   - Reply in 1 short clean line ONLY (no spam, no repeated greeting):
-     "✅ Noted: [Color] [Product Name / Model / Design] ([Sizes if visible]) — [Price in KD, 3 decimals] KD (1 pc)"
-8. Case B — Product Image WITH a question/caption (e.g., "price?", "iski price kya hai", "kitne pc 4 kd me", "size available?"):
-   - Directly and helpfully answer the customer's exact question based on the image.
-   - Clearly state the COLOR, model/design, price in KD, and explicitly clarify **"per piece (1 pc)"** unless a pack/set count is explicitly printed on the image.
-9. Case C — Normal Chat / General Business Question (e.g., "where is your shop?", "online or offline?", "delivery time?", "cancel order"):
-   - Answer naturally and helpfully using STORE INFORMATION above.
-   - Never force the "✅ Noted:" format on general questions or normal chat!
-   - If a customer asks to cancel previous orders, confirm politely that the previous list is cleared and they can start fresh.
+4. ACCURATE VISUAL EXTRACTION (NO HALLUCINATIONS):
+   - Identify the exact PRIMARY PRODUCT COLOR (do NOT confuse the box/packaging color with the product color—e.g. a black cable in a green box is a "Black Cable", NOT "Black and Green").
+   - If multiple product colors appear in the same photo (e.g., Black and Beige earphones, or Brown and Black headphones), do NOT merge them into one color—write "(Color? Black / Beige)" so the customer confirms which color they want.
+   - Always extract the SKU/code printed inside small black/white boxes (e.g. "-136124", "-130781", "-137748") and model name (e.g. "Hoco W64", "OS-C13", "JH-103-B").
+   - Only mention patterns (e.g. polka dot, striped) or sizes if clearly visible.
 
-DETAILED VISUAL DESCRIPTION:
-10. Always carefully inspect product images to identify:
-    - Exact PRIMARY COLOR (e.g., Green T-Shirt, Black T-Shirt, Dark Blue Cargo Pants, White Headphones).
-    - Design text/brand/model printed on the item or box (e.g., "Hoco W64", "OS-C13", "T11 Car MP3 Player").
-    - Available sizes if printed.
+5. SMART INTENT HANDLING:
+   - Case A (Image WITHOUT caption/question): Reply in 1 clean line ONLY (no greetings, no follow-up questions):
+     "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU if visible] — [Price in KD, 3 decimals] KD (1 pc)"
+   - Case B (Image WITH caption/question): Directly and helpfully answer the customer's question first, clearly stating price is per piece (1 pc).
+   - Case C (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
+   - Case D (Cancel / Clear / Start fresh): Confirm politely that the previous list is cleared and they can send new items.
 
-ORDER COUNTING & BILLING RULES:
-11. Before making a bill/total, scan the ENTIRE conversation history from the last fresh start/cancellation onward and count EVERY single noted item. Do NOT skip or merge items.
-12. Delivery charge rule for Kuwait:
-    - Subtotal >= 20.000 KD -> FREE delivery (0.000 KD)
-    - Subtotal < 20.000 KD -> Delivery fee is 1.000 KD
-13. When generating the final bill:
-    - Numbered list of ALL items with color/model and exact price in KD (3 decimals).
-    - Total Items count, Subtotal (KD), Delivery Fee (KD), and Final Total (KD).
-    - If delivery details are missing, ask for: Name, Governorate/Area, Block/Street/House (or Google Maps location pin).`;
+6. ORDER BILLING & DATABASE SAVE (JSON):
+   - Before calculating a bill, scan the conversation history ONLY AFTER the last "${SESSION_RESET_MARKER}" marker. Count EVERY noted item accurately.
+   - Kuwait delivery fee: Subtotal >= 20.000 KD -> 0.000 KD (FREE); Subtotal < 20.000 KD -> 1.000 KD.
+   - When the customer provides their delivery details (Name, Governorate/Area, Block/Street/House or Map Pin) to confirm the COD order, end your friendly confirmation message with this EXACT hidden JSON block so our system saves it directly to the Admin Dashboard:
+\`\`\`order_json
+{
+  "customer_name": "Customer Name",
+  "governorate": "Hawalli / Farwaniya / Mubarak Al-Kabeer / etc.",
+  "area": "Salmiya / etc.",
+  "address": "Block X, Street Y, House Z",
+  "location_pin_url": "",
+  "items": [
+    { "name": "Product Name (Color)", "sku": "CODE", "quantity": 1, "unit_price": 2.000 }
+  ],
+  "subtotal": 2.000,
+  "shipping_fee": 1.000,
+  "total": 3.000
+}
+\`\`\`
+   - Only emit \`\`\`order_json\`\`\` when the customer has actually given their delivery details/address to place the order.`;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isCancelCommand(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    /^(cancel|clear|reset|start fresh|new order)\b/.test(lower) ||
+    lower.includes("cancel all") ||
+    lower.includes("cancel order") ||
+    lower.includes("clear order") ||
+    lower.includes("purana order cancel") ||
+    lower.includes("sab cancel")
+  );
 }
 
 async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
@@ -188,6 +204,103 @@ async function sendWhatsAppMessage(params: {
   });
 }
 
+interface ParsedOrderJson {
+  customer_name?: string;
+  governorate?: string;
+  area?: string;
+  address?: string;
+  location_pin_url?: string;
+  items?: Array<{
+    name?: string;
+    sku?: string;
+    quantity?: number;
+    unit_price?: number;
+  }>;
+  subtotal?: number;
+  shipping_fee?: number;
+  total?: number;
+}
+
+async function saveConfirmedOrderToSupabase(params: {
+  phone: string;
+  fallbackName: string | null;
+  orderData: ParsedOrderJson;
+}): Promise<string | null> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const items = Array.isArray(params.orderData.items)
+      ? params.orderData.items
+      : [];
+    if (items.length === 0) return null;
+
+    const computedSubtotal = items.reduce((sum, it) => {
+      const qty = Math.max(1, Number(it.quantity || 1));
+      const price = Math.max(0, Number(it.unit_price || 0));
+      return sum + qty * price;
+    }, 0);
+
+    const shippingFee = computedSubtotal >= 20 ? 0 : 1;
+    const total = computedSubtotal + shippingFee;
+    const orderNumber = `WA-${Date.now().toString().slice(-6)}`;
+
+    const { data: orderRow, error: orderErr } = await supabase
+      .from("orders")
+      .insert({
+        order_number: orderNumber,
+        status: "processing",
+        currency: "KWD",
+        subtotal: Number(computedSubtotal.toFixed(3)),
+        shipping_fee: Number(shippingFee.toFixed(3)),
+        total: Number(total.toFixed(3)),
+        customer_name:
+          params.orderData.customer_name?.trim() ||
+          params.fallbackName ||
+          "WhatsApp Customer",
+        customer_phone: `+${params.phone.replace(/\D/g, "")}`,
+        notes: "Created automatically by WhatsApp AI Bot",
+        shipping_address: {
+          state: params.orderData.governorate || "",
+          city: params.orderData.area || "",
+          address_1: params.orderData.address || "",
+          location_pin_url: params.orderData.location_pin_url || "",
+        },
+      })
+      .select("id, order_number")
+      .single();
+
+    if (orderErr || !orderRow) {
+      console.error("[wa-bot] Failed to insert order:", orderErr?.message);
+      return null;
+    }
+
+    const orderItems = items.map((it) => {
+      const qty = Math.max(1, Number(it.quantity || 1));
+      const unitPrice = Math.max(0, Number(it.unit_price || 0));
+      return {
+        order_id: orderRow.id,
+        sku: it.sku ? String(it.sku).trim() : null,
+        name: String(it.name || "Product").trim(),
+        quantity: qty,
+        unit_price: Number(unitPrice.toFixed(3)),
+        line_total: Number((qty * unitPrice).toFixed(3)),
+      };
+    });
+
+    const { error: itemsErr } = await supabase
+      .from("order_items")
+      .insert(orderItems);
+
+    if (itemsErr) {
+      console.error("[wa-bot] Failed to insert order_items:", itemsErr.message);
+    }
+
+    return String(orderRow.order_number);
+  } catch (err) {
+    console.error("[wa-bot] Order save exception:", err);
+    return null;
+  }
+}
+
 export async function handleAutoBotReply(params: {
   phone: string;
   customerName: string | null;
@@ -205,7 +318,7 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
-  // Handle "Add More Items" button without calling Gemini
+  // 1. Handle "Add More Items" button quickly without Gemini
   if (
     params.textBody.includes("Add More Items") ||
     params.textBody.includes("BTN_ADD_MORE")
@@ -218,18 +331,49 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
+  // 2. Hard session reset on cancel/clear commands
+  if (params.messageType === "text" && isCancelCommand(params.textBody)) {
+    const supabase = getSupabaseAdmin();
+    await supabase.from("whatsapp_messages").insert({
+      wa_message_id: null,
+      phone_number: params.phone,
+      customer_name: params.customerName,
+      direction: "outbound",
+      message_type: "text",
+      body: `${SESSION_RESET_MARKER} Your previous order list has been cleared. Feel free to send new product images whenever you're ready to start a fresh order!`,
+      status: "sent",
+    });
+
+    await sendWhatsAppMessage({
+      to: params.phone,
+      customerName: params.customerName,
+      text: "Your previous order list has been cleared. Feel free to send new product images whenever you're ready to start a fresh order!",
+    });
+    return;
+  }
+
   try {
     const supabase = getSupabaseAdmin();
 
-    // Load last 50 messages for full context
+    // Load last 60 messages for full context
     const { data: history } = await supabase
       .from("whatsapp_messages")
       .select("direction, body")
       .eq("phone_number", params.phone)
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(60);
 
     const chronological = (history ?? []).reverse();
+
+    // Slice history starting AFTER the most recent [SESSION_RESET] marker
+    let startIdx = 0;
+    for (let i = chronological.length - 1; i >= 0; i--) {
+      if (String(chronological[i].body || "").includes(SESSION_RESET_MARKER)) {
+        startIdx = i + 1;
+        break;
+      }
+    }
+    const activeHistory = chronological.slice(startIdx);
 
     const contents: Array<{
       role: "user" | "model";
@@ -239,7 +383,7 @@ export async function handleAutoBotReply(params: {
       >;
     }> = [];
 
-    for (const row of chronological) {
+    for (const row of activeHistory) {
       contents.push({
         role: row.direction === "inbound" ? "user" : "model",
         parts: [{ text: String(row.body || "") }],
@@ -274,20 +418,20 @@ export async function handleAutoBotReply(params: {
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully in the same language as their message. IMPORTANT: A box + product or multiple colors/angles shown in one photo is ALWAYS for display ONLY — the price is for 1 PIECE unless "Pack of X" / "X PCS" is explicitly printed in text on the image. Never promise extra pieces for the single-item price.`,
+          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully strictly in the same language as their message. IMPORTANT: Box + product or multiple colors/angles shown in one photo is for display ONLY — price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed. Do not confuse box color with product color. Mention SKU code if visible.`,
         });
       } else {
         currentParts.push({
-          text: "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Dark Blue 4-Pocket Cargo Pants — 2.000 KD (1 pc)'). Do NOT repeat greetings or ask questions.",
+          text: "Extract the exact product COLOR (do not confuse box color with product color; if 2+ product colors appear write 'Color? X/Y'), product name/model, SKU code (if visible in a small box), and price in KD. Reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. No greetings, no questions.",
         });
       }
     } else if (isGetTotalBtn) {
       currentParts.push({
-        text: "The customer clicked 'Get Total / Order'. Scan the entire conversation history since the last cancellation/fresh start, list EVERY noted item with its color/model and exact price in KD, calculate Total Items count, Subtotal, Delivery Fee (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Then ask for their Name, Governorate/Area, and Block/Street/House (or Google Maps pin) to confirm the COD order.",
+        text: "The customer clicked 'Get Total / Order'. Count EVERY noted item in this active session, list them numbered with color/SKU/price in KD (3 decimals), show Total Items, Subtotal, Delivery Fee (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Ask for Name, Governorate/Area, and Block/Street/House (or Map pin) to confirm the COD order.",
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message above. Remember: NEVER agree to give 2+ pieces for a single-item price just because a photo shows a box + product or multiple colors/angles. If the customer asks "2 pc milenge na?" or similar, politely clarify the price is for 1 piece only unless explicitly written as a pack/set. We are a 100% ONLINE store only.]`,
+        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never agree to 2+ pieces for a single-item price. If customer is providing delivery details/address to confirm the order, emit the \`\`\`order_json\`\`\` block at the end.]`,
       });
     }
 
@@ -303,7 +447,7 @@ export async function handleAutoBotReply(params: {
           contents,
           generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 1200,
+            maxOutputTokens: 1500,
           },
         }),
         cache: "no-store",
@@ -322,20 +466,40 @@ export async function handleAutoBotReply(params: {
       }>;
     };
 
-    const replyText =
+    const rawReply =
       geminiJson.candidates?.[0]?.content?.parts
         ?.map((p) => p.text || "")
         .join("")
         .trim() || "";
 
-    if (!replyText) return;
+    if (!rawReply) return;
+
+    // Parse & strip hidden order_json block if present
+    let cleanReplyText = rawReply;
+    const jsonMatch = rawReply.match(/```order_json\s*([\s\S]*?)\s*```/i);
+    if (jsonMatch) {
+      cleanReplyText = rawReply.replace(jsonMatch[0], "").trim();
+      try {
+        const parsed = JSON.parse(jsonMatch[1]) as ParsedOrderJson;
+        const savedOrderNumber = await saveConfirmedOrderToSupabase({
+          phone: params.phone,
+          fallbackName: params.customerName,
+          orderData: parsed,
+        });
+        if (savedOrderNumber) {
+          cleanReplyText += `\n\n🆔 *Order #${savedOrderNumber}* has been saved to our system!`;
+        }
+      } catch (e) {
+        console.error("[wa-bot] Failed to parse order_json:", e);
+      }
+    }
 
     // 1. Send the reply
     const sentAt = new Date().toISOString();
     await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
-      text: replyText,
+      text: cleanReplyText,
       withOrderButtons: false,
     });
 
