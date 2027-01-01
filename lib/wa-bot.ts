@@ -28,6 +28,7 @@ interface VerifiedCatalogItem {
   unitPrice: number;
   inStock: boolean;
   stockQty: number | null;
+  imageUrl?: string | null;
 }
 
 type VerifiedCatalogMap = Record<string, VerifiedCatalogItem>;
@@ -54,22 +55,31 @@ ${SHOP_INFO}
    - If a product is NOT found in [INVENTORY_LOOKUP] and has NO clear price tag in the image, politely say: "Please wait 2 minutes—let me check with our team whether this exact item is available, and they will reply shortly."
    - Marketing images often show box + product or multiple colors. Printed price is ALWAYS for **1 single piece (per piece / each)** ONLY unless explicit text like "2 PCS", "Pack of 2", "Set of 3", or "Combo" is printed.
 
-2. STRICT LANGUAGE RULES:
+2. AUTO PRODUCT IMAGE SENDING:
+   - You CAN send real product images in chat! NEVER say "I cannot send images directly in chat."
+   - Whenever the customer asks for images/photos/pics (e.g., "image do", "photo dikhao", "show pictures", "send photos") of products listed in [INVENTORY_LOOKUP] or mentioned in the active conversation, include a separate tag for each product SKU you want to send (max 5 images at once):
+     [[SEND_IMAGE:SKU_HERE]]
+     Example:
+     [[SEND_IMAGE:SH-TOP-04]]
+     [[SEND_IMAGE:SH-TOP-05]]
+   - Only use SKUs that exist in [INVENTORY_LOOKUP] or earlier conversation turns.
+
+3. STRICT LANGUAGE RULES:
    - ALWAYS reply strictly in the language of the customer's LATEST message (or voice note) ONLY. Ignore older history language!
      * Latest message English (or image with no caption) -> pure, clear English only.
      * Latest message Arabic -> polite Gulf/Kuwaiti-friendly Arabic only.
      * Latest message Hindi/Hinglish -> polite Hinglish/Hindi only.
    - NEVER mix Hinglish with English in the same reply.
 
-3. STRICT ONLINE-ONLY POLICY:
+4. STRICT ONLINE-ONLY POLICY:
    - If asked for shop address, location, showroom, or visit, politely state we are a 100% ONLINE store only with home delivery across Kuwait.
 
-4. ACCURATE VISUAL EXTRACTION:
+5. ACCURATE VISUAL EXTRACTION:
    - Identify the exact PRIMARY PRODUCT COLOR (do NOT confuse box/packaging color with product color).
    - If multiple product colors appear in the same photo, write "(Color? Black / Beige)".
    - Always extract SKU/code printed in small boxes (e.g. "-136124", "SH-TRACK-...").
 
-5. SMART INTENT HANDLING:
+6. SMART INTENT HANDLING:
    - Case A (Image WITHOUT caption/question):
      * If verified in [INVENTORY_LOOKUP] or clear KD price tag visible:
        "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU] — [Exact Price] KD (1 pc)"
@@ -81,7 +91,7 @@ ${SHOP_INFO}
    - Case D (General Q&A / Shop info / Human request): Keep casual greetings brief and steer back to shopping.
    - Case E (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared.
 
-6. ORDER BILLING & STRICT ADDRESS VALIDATION (JSON):
+7. ORDER BILLING & STRICT ADDRESS VALIDATION (JSON):
    - Before calculating a bill, scan the conversation history ONLY AFTER the last "${SESSION_RESET_MARKER}" marker. Count EVERY noted item accurately.
    - Kuwait delivery fee: Subtotal >= 20.000 KD -> 0.000 KD (FREE); Subtotal < 20.000 KD -> 1.000 KD.
    - CRITICAL: NEVER emit \`\`\`order_json\`\`\` if the customer says "same address", "previous address", "purana address", or hasn't written their actual Area + Block/Street/House number (or Google Maps link)!
@@ -173,9 +183,31 @@ async function lookupInventoryBySkus(
 
   const { data: variations } = await supabase
     .from("product_variations")
-    .select("sku, name, regular_price, sale_price, in_stock, stock_qty, published")
+    .select(
+      "sku, name, regular_price, sale_price, in_stock, stock_qty, published, image_url, product_id"
+    )
     .in("sku", cleanSkus)
     .eq("published", true);
+
+  const missingVarProductIds: number[] = [];
+  for (const v of variations || []) {
+    if (!v.image_url && v.product_id) {
+      missingVarProductIds.push(Number(v.product_id));
+    }
+  }
+
+  const parentImages = new Map<number, string>();
+  if (missingVarProductIds.length > 0) {
+    const { data: parents } = await supabase
+      .from("products")
+      .select("id, primary_image")
+      .in("id", Array.from(new Set(missingVarProductIds)));
+    for (const p of parents || []) {
+      if (p.primary_image) {
+        parentImages.set(Number(p.id), String(p.primary_image).trim());
+      }
+    }
+  }
 
   for (const v of variations || []) {
     const sku = String(v.sku || "").trim();
@@ -189,12 +221,18 @@ async function lookupInventoryBySkus(
           : 0;
     const stockQty = typeof v.stock_qty === "number" ? v.stock_qty : null;
     const inStock = v.in_stock === true && (stockQty === null || stockQty > 0);
+    const img =
+      (v.image_url ? String(v.image_url).trim() : null) ||
+      parentImages.get(Number(v.product_id)) ||
+      null;
+
     map[sku] = {
       sku,
       name: String(v.name || sku).trim(),
       unitPrice,
       inStock,
       stockQty,
+      imageUrl: img,
     };
   }
 
@@ -202,7 +240,9 @@ async function lookupInventoryBySkus(
   if (remainingSkus.length > 0) {
     const { data: products } = await supabase
       .from("products")
-      .select("sku, name, regular_price, sale_price, in_stock, stock_qty, published")
+      .select(
+        "sku, name, regular_price, sale_price, in_stock, stock_qty, published, primary_image"
+      )
       .in("sku", remainingSkus)
       .eq("published", true);
 
@@ -224,6 +264,7 @@ async function lookupInventoryBySkus(
         unitPrice,
         inStock,
         stockQty,
+        imageUrl: p.primary_image ? String(p.primary_image).trim() : null,
       };
     }
   }
@@ -247,7 +288,9 @@ async function searchInventoryByKeyword(
 
   const { data: products } = await supabase
     .from("products")
-    .select("sku, name, regular_price, sale_price, in_stock, stock_qty")
+    .select(
+      "sku, name, regular_price, sale_price, in_stock, stock_qty, primary_image"
+    )
     .eq("published", true)
     .or(`name.ilike.%${term}%,sku.ilike.%${term}%`)
     .limit(5);
@@ -268,6 +311,7 @@ async function searchInventoryByKeyword(
       unitPrice,
       inStock: p.in_stock === true && (stockQty === null || stockQty > 0),
       stockQty,
+      imageUrl: p.primary_image ? String(p.primary_image).trim() : null,
     };
   });
 }
@@ -379,6 +423,61 @@ async function sendWhatsAppMessage(params: {
       direction: "outbound",
       message_type: params.withOrderButtons ? "interactive" : "text",
       body: params.text,
+      status: res.ok ? "sent" : "failed",
+    })
+    .select("id")
+    .single();
+
+  return insertedRow?.id != null ? String(insertedRow.id) : null;
+}
+
+async function sendWhatsAppImage(params: {
+  to: string;
+  customerName: string | null;
+  imageUrl: string;
+  caption: string;
+}): Promise<string | null> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !params.imageUrl) return null;
+
+  const payload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: params.to,
+    type: "image",
+    image: {
+      link: params.imageUrl,
+      caption: params.caption.slice(0, 1024),
+    },
+  };
+
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    }
+  );
+
+  const data = (await res.json().catch(() => ({}))) as {
+    messages?: Array<{ id?: string }>;
+  };
+  const waMessageId = data.messages?.[0]?.id?.trim() || null;
+
+  const supabase = getSupabaseAdmin();
+  const { data: insertedRow } = await supabase
+    .from("whatsapp_messages")
+    .insert({
+      wa_message_id: waMessageId,
+      phone_number: params.to,
+      customer_name: params.customerName,
+      direction: "outbound",
+      message_type: "image",
+      body: `[Image] ${params.caption}`,
       status: res.ok ? "sent" : "failed",
     })
     .select("id")
@@ -573,7 +672,9 @@ export async function handleAutoBotReply(params: {
       const qty = Math.max(1, Number(req.quantity || 1));
 
       if (!dbItem || !dbItem.inStock) {
-        oosLines.push(`• ${dbItem?.name || req.product_retailer_id} (Out of stock)`);
+        oosLines.push(
+          `• ${dbItem?.name || req.product_retailer_id} (Out of stock)`
+        );
         continue;
       }
 
@@ -712,7 +813,7 @@ export async function handleAutoBotReply(params: {
           matches
             .map(
               (m) =>
-                `- SKU: ${m.sku} | Name: ${m.name} | Price: KD ${m.unitPrice.toFixed(3)} | Status: ${m.inStock ? "IN STOCK" : "OUT OF STOCK"}`
+                `- SKU: ${m.sku} | Name: ${m.name} | Price: KD ${m.unitPrice.toFixed(3)} | Status: ${m.inStock ? "IN STOCK" : "OUT OF STOCK"} | HasImage: ${m.imageUrl ? "YES" : "NO"}`
             )
             .join("\n");
       }
@@ -759,7 +860,7 @@ export async function handleAutoBotReply(params: {
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}${inventoryContext}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never invent prices/stock not in [INVENTORY_LOOKUP]. NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
+        text: `${params.textBody}${inventoryContext}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never invent prices/stock not in [INVENTORY_LOOKUP]. If the customer asks for images/photos/pics, emit [[SEND_IMAGE:SKU]] tags for the relevant SKUs (max 5). NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
       });
     }
 
@@ -802,10 +903,19 @@ export async function handleAutoBotReply(params: {
 
     if (!rawReply) return;
 
-    let cleanReplyText = rawReply;
-    const jsonMatch = rawReply.match(/```order_json\s*([\s\S]*?)\s*```/i);
+    // Extract [[SEND_IMAGE:SKU]] tags (max 5)
+    const imageSkuMatches = Array.from(
+      rawReply.matchAll(/\[\[SEND_IMAGE:\s*([A-Za-z0-9_-]+)\s*\]\]/gi)
+    ).map((m) => m[1].trim());
+    const uniqueImageSkus = Array.from(new Set(imageSkuMatches)).slice(0, 5);
+
+    let cleanReplyText = rawReply
+      .replace(/\[\[SEND_IMAGE:\s*[A-Za-z0-9_-]+\s*\]\]/gi, "")
+      .trim();
+
+    const jsonMatch = cleanReplyText.match(/```order_json\s*([\s\S]*?)\s*```/i);
     if (jsonMatch) {
-      cleanReplyText = rawReply.replace(jsonMatch[0], "").trim();
+      cleanReplyText = cleanReplyText.replace(jsonMatch[0], "").trim();
       try {
         const parsed = JSON.parse(jsonMatch[1]) as ParsedOrderJson;
         if (!isValidRealAddress(parsed)) {
@@ -836,12 +946,32 @@ export async function handleAutoBotReply(params: {
       }
     }
 
-    const sentRowId = await sendWhatsAppMessage({
-      to: params.phone,
-      customerName: params.customerName,
-      text: cleanReplyText,
-      withOrderButtons: false,
-    });
+    // 1. Send product images requested via [[SEND_IMAGE:SKU]]
+    if (uniqueImageSkus.length > 0) {
+      const imgLookup = await lookupInventoryBySkus(uniqueImageSkus);
+      for (const sku of uniqueImageSkus) {
+        const item = imgLookup[sku];
+        if (item?.imageUrl) {
+          await sendWhatsAppImage({
+            to: params.phone,
+            customerName: params.customerName,
+            imageUrl: item.imageUrl,
+            caption: `${item.name}\nSKU: ${item.sku} — KD ${item.unitPrice.toFixed(3)}${item.inStock ? "" : " (Out of stock)"}`,
+          });
+        }
+      }
+    }
+
+    // 2. Send text reply if present
+    let sentRowId: string | null = null;
+    if (cleanReplyText) {
+      sentRowId = await sendWhatsAppMessage({
+        to: params.phone,
+        customerName: params.customerName,
+        text: cleanReplyText,
+        withOrderButtons: false,
+      });
+    }
 
     if (isImage && !hasCaptionQuestion && sentRowId !== null) {
       await sleep(3000);
