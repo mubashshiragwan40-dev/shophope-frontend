@@ -34,7 +34,7 @@ ${SHOP_INFO}
    - NEVER agree to give 2+ pieces for the single-item price just because the customer asks ("2 pc milenge na?", "all colors for 1 KD?"). Politely and FIRMLY clarify that extra items/boxes/colors are for display only, and multiply price by quantity if they want more pieces.
 
 2. STRICT LANGUAGE RULES:
-   - ALWAYS reply strictly in the language of the customer's LATEST message ONLY. Ignore older history language!
+   - ALWAYS reply strictly in the language of the customer's LATEST message (or voice note) ONLY. Ignore older history language!
      * Latest message English (or image with no caption) -> pure, clear English only.
      * Latest message Arabic -> polite Gulf/Kuwaiti-friendly Arabic only.
      * Latest message Hindi/Hinglish -> polite Hinglish/Hindi only.
@@ -54,8 +54,9 @@ ${SHOP_INFO}
    - Case A (Image WITHOUT caption/question): Reply in 1 clean line ONLY (no greetings, no follow-up questions):
      "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU if visible] — [Price in KD, 3 decimals] KD (1 pc)"
    - Case B (Image WITH caption/question): Directly and helpfully answer the customer's question first, clearly stating price is per piece (1 pc).
-   - Case C (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
-   - Case D (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared and they can send new items.
+   - Case C (Voice note / Audio): Listen carefully, understand the customer's question/order request, and reply directly in the exact language spoken in the audio.
+   - Case D (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
+   - Case E (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared and they can send new items.
 
 6. ORDER BILLING & STRICT ADDRESS VALIDATION (JSON):
    - Before calculating a bill, scan the conversation history ONLY AFTER the last "${SESSION_RESET_MARKER}" marker. Count EVERY noted item accurately.
@@ -160,7 +161,7 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
     const base64 = Buffer.from(arrayBuffer).toString("base64");
     return {
       base64,
-      mimeType: metaData.mime_type || "image/jpeg",
+      mimeType: metaData.mime_type || "application/octet-stream",
     };
   } catch (err) {
     console.error("[wa-bot] Media download failed:", err);
@@ -400,11 +401,13 @@ export async function handleAutoBotReply(params: {
   messageType: string;
   textBody: string;
   imageId?: string;
+  audioId?: string;
 }): Promise<void> {
   if (!GEMINI_API_KEY) return;
   if (
     params.messageType !== "text" &&
     params.messageType !== "image" &&
+    params.messageType !== "audio" &&
     params.messageType !== "interactive" &&
     params.messageType !== "button"
   ) {
@@ -494,6 +497,7 @@ export async function handleAutoBotReply(params: {
     > = [];
 
     const isImage = params.messageType === "image" && Boolean(params.imageId);
+    const isAudio = params.messageType === "audio" && Boolean(params.audioId);
     const cleanCaption = params.textBody
       .replace(/^\[Image\]\s*/i, "")
       .replace(/^\[Image received\]$/i, "")
@@ -504,7 +508,29 @@ export async function handleAutoBotReply(params: {
       params.textBody.includes("Get Total / Order") ||
       params.textBody.includes("BTN_GET_TOTAL");
 
-    if (isImage && params.imageId) {
+    if (isAudio && params.audioId) {
+      const media = await downloadMetaMediaAsBase64(params.audioId);
+      if (!media) {
+        await sendWhatsAppMessage({
+          to: params.phone,
+          customerName: params.customerName,
+          text: "Sorry, I couldn't download your voice note. Could you please send it again or type your message?",
+        });
+        return;
+      }
+
+      // WhatsApp audio mime_type is often "audio/ogg; codecs=opus"; keep base mime clean
+      const cleanMime = media.mimeType.split(";")[0].trim() || "audio/ogg";
+      currentParts.push({
+        inline_data: {
+          mime_type: cleanMime,
+          data: media.base64,
+        },
+      });
+      currentParts.push({
+        text: "Listen to this customer voice message carefully and reply directly in the exact language they spoke (English, Arabic, or Hinglish/Hindi). Follow all Shop & Hope Kuwait rules (online-only, 1 pc pricing, free delivery >= 20 KD else 1 KD). NEVER emit order_json unless the customer explicitly provided a real Area + Block/Street/House or Google Maps pin.",
+      });
+    } else if (isImage && params.imageId) {
       const media = await downloadMetaMediaAsBase64(params.imageId);
       if (media) {
         currentParts.push({

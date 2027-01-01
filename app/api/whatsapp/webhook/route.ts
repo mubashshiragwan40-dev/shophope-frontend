@@ -286,7 +286,7 @@ export async function POST(request: Request): Promise<NextResponse> {
             }
           }
 
-          // Trigger Gemini Vision AI auto-reply for text and image messages
+          // Trigger Gemini AI auto-reply for text, image, audio/voice notes, and interactive button replies
           for (const msg of value.messages) {
             const phone = normalizePhone(msg.from);
             if (!phone) continue;
@@ -301,6 +301,7 @@ export async function POST(request: Request): Promise<NextResponse> {
               textBody:
                 msg.type === "text" ? msg.text?.body?.trim() || "" : body,
               imageId: msg.type === "image" ? msg.image?.id : undefined,
+              audioId: msg.type === "audio" ? msg.audio?.id : undefined,
             });
           }
         }
