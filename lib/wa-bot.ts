@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 const GRAPH_VERSION = process.env.META_WA_GRAPH_VERSION?.trim() || "v21.0";
 const PHONE_NUMBER_ID = process.env.META_WA_PHONE_NUMBER_ID?.trim();
 const ACCESS_TOKEN = process.env.META_WA_ACCESS_TOKEN?.trim();
+const ADDRESS_FLOW_ID = process.env.META_WA_ADDRESS_FLOW_ID?.trim() || "";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
 const GEMINI_MODEL =
   process.env.GEMINI_WA_MODEL?.trim() || "gemini-3.5-flash-lite";
@@ -72,6 +73,7 @@ const SEARCH_STOP_WORDS = new Set([
 const TYPO_MAP: Record<string, string> = {
   shmpoo: "shampoo",
   shampu: "shampoo",
+  sampoo: "shampoo",
   shamp: "shampoo",
   huddi: "hoodie",
   hody: "hoodie",
@@ -114,6 +116,36 @@ interface VerifiedCatalogItem {
 }
 
 type VerifiedCatalogMap = Record<string, VerifiedCatalogItem>;
+
+interface SavedAddressResult {
+  customer_name: string;
+  governorate: string;
+  area: string;
+  address_1: string;
+  location_pin_url: string;
+  summaryText: string;
+}
+
+interface ParsedOrderJson {
+  customer_name?: string;
+  governorate?: string;
+  area?: string;
+  block?: string;
+  street?: string;
+  house?: string;
+  floor_apt?: string;
+  address?: string;
+  location_pin_url?: string;
+  items?: Array<{
+    name?: string;
+    sku?: string;
+    quantity?: number;
+    unit_price?: number;
+  }>;
+  subtotal?: number;
+  shipping_fee?: number;
+  total?: number;
+}
 
 const SHOP_INFO = `
 - Store Name: Shop & Hope Kuwait
@@ -214,27 +246,6 @@ function isCancelCommand(text: string): boolean {
   );
 }
 
-interface ParsedOrderJson {
-  customer_name?: string;
-  governorate?: string;
-  area?: string;
-  block?: string;
-  street?: string;
-  house?: string;
-  floor_apt?: string;
-  address?: string;
-  location_pin_url?: string;
-  items?: Array<{
-    name?: string;
-    sku?: string;
-    quantity?: number;
-    unit_price?: number;
-  }>;
-  subtotal?: number;
-  shipping_fee?: number;
-  total?: number;
-}
-
 function isValidRealAddress(orderData: ParsedOrderJson): boolean {
   const pin = String(orderData.location_pin_url || "").trim();
   if (pin.startsWith("http")) return true;
@@ -268,6 +279,314 @@ function isValidRealAddress(orderData: ParsedOrderJson): boolean {
     /\bhouse\b|\bbldg\b|\bbuilding\b|\bno\.?\s*\d+/i.test(combined);
 
   return Boolean(area) && hasBlock && hasStreet && hasHouse;
+}
+
+async function getLastSavedAddress(
+  phone: string
+): Promise<SavedAddressResult | null> {
+  const supabase = getSupabaseAdmin();
+  const formattedPhone = `+${phone.replace(/\D/g, "")}`;
+
+  const { data } = await supabase
+    .from("orders")
+    .select("customer_name, shipping_address")
+    .eq("customer_phone", formattedPhone)
+    .not("shipping_address", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!data?.shipping_address) return null;
+  const addr = data.shipping_address as Record<string, string>;
+  const gov = String(addr.state || "").trim();
+  const area = String(addr.city || "").trim();
+  const line1 = String(addr.address_1 || "").trim();
+  const pin = String(addr.location_pin_url || "").trim();
+
+  if (!area && !line1 && !pin) return null;
+
+  return {
+    customer_name: String(data.customer_name || "").trim(),
+    governorate: gov,
+    area,
+    address_1: line1,
+    location_pin_url: pin,
+    summaryText: [data.customer_name, gov, area, line1]
+      .filter(Boolean)
+      .join(", "),
+  };
+}
+
+async function sendWhatsAppMessage(params: {
+  to: string;
+  customerName: string | null;
+  text: string;
+  withOrderButtons?: boolean;
+}): Promise<string | null> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return null;
+
+  const bodyText = params.text.slice(0, params.withOrderButtons ? 1000 : 4096);
+
+  const payload = params.withOrderButtons
+    ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: params.to,
+        type: "interactive",
+        interactive: {
+          type: "button",
+          body: { text: bodyText },
+          action: {
+            buttons: [
+              {
+                type: "reply",
+                reply: { id: "BTN_GET_TOTAL", title: "Get Total / Order" },
+              },
+              {
+                type: "reply",
+                reply: { id: "BTN_ADD_MORE", title: "Add More Items" },
+              },
+            ],
+          },
+        },
+      }
+    : {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: params.to,
+        type: "text",
+        text: { preview_url: false, body: bodyText },
+      };
+
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    }
+  );
+
+  const data = (await res.json().catch(() => ({}))) as {
+    messages?: Array<{ id?: string }>;
+  };
+  const waMessageId = data.messages?.[0]?.id?.trim() || null;
+
+  const supabase = getSupabaseAdmin();
+  const { data: insertedRow } = await supabase
+    .from("whatsapp_messages")
+    .insert({
+      wa_message_id: waMessageId,
+      phone_number: params.to,
+      customer_name: params.customerName,
+      direction: "outbound",
+      message_type: params.withOrderButtons ? "interactive" : "text",
+      body: params.text,
+      status: res.ok ? "sent" : "failed",
+    })
+    .select("id")
+    .single();
+
+  return insertedRow?.id != null ? String(insertedRow.id) : null;
+}
+
+async function sendWhatsAppAddressFlow(params: {
+  to: string;
+  customerName: string | null;
+  bodyText: string;
+}): Promise<void> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !ADDRESS_FLOW_ID) {
+    await sendWhatsAppMessage({
+      to: params.to,
+      customerName: params.customerName,
+      text: `${params.bodyText}\n\n${ADDRESS_FORM_TEMPLATE}`,
+    });
+    return;
+  }
+
+  const payload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: params.to,
+    type: "interactive",
+    interactive: {
+      type: "flow",
+      body: { text: params.bodyText.slice(0, 1000) },
+      action: {
+        name: "flow",
+        parameters: {
+          flow_message_version: "3",
+          flow_id: ADDRESS_FLOW_ID,
+          flow_cta: "Fill Delivery Address",
+          flow_action: "navigate",
+          flow_action_payload: {
+            screen: "ADDRESS_SCREEN",
+          },
+        },
+      },
+    },
+  };
+
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    console.error("[wa-bot] Flow send failed, falling back to text:", errText);
+    await sendWhatsAppMessage({
+      to: params.to,
+      customerName: params.customerName,
+      text: `${params.bodyText}\n\n${ADDRESS_FORM_TEMPLATE}`,
+    });
+    return;
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    messages?: Array<{ id?: string }>;
+  };
+  const waMessageId = data.messages?.[0]?.id?.trim() || null;
+
+  const supabase = getSupabaseAdmin();
+  await supabase.from("whatsapp_messages").insert({
+    wa_message_id: waMessageId,
+    phone_number: params.to,
+    customer_name: params.customerName,
+    direction: "outbound",
+    message_type: "interactive",
+    body: `${params.bodyText} [Flow Form Sent]`,
+    status: "sent",
+  });
+}
+
+async function sendSavedAddressChoiceButtons(params: {
+  to: string;
+  customerName: string | null;
+  bodyText: string;
+}): Promise<void> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return;
+
+  const payload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: params.to,
+    type: "interactive",
+    interactive: {
+      type: "button",
+      body: { text: params.bodyText.slice(0, 1000) },
+      action: {
+        buttons: [
+          {
+            type: "reply",
+            reply: { id: "BTN_USE_SAVED_ADDR", title: "Use Saved Address" },
+          },
+          {
+            type: "reply",
+            reply: { id: "BTN_NEW_ADDR", title: "New Address" },
+          },
+        ],
+      },
+    },
+  };
+
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    }
+  );
+
+  const data = (await res.json().catch(() => ({}))) as {
+    messages?: Array<{ id?: string }>;
+  };
+  const waMessageId = data.messages?.[0]?.id?.trim() || null;
+
+  const supabase = getSupabaseAdmin();
+  await supabase.from("whatsapp_messages").insert({
+    wa_message_id: waMessageId,
+    phone_number: params.to,
+    customer_name: params.customerName,
+    direction: "outbound",
+    message_type: "interactive",
+    body: params.bodyText,
+    status: res.ok ? "sent" : "failed",
+  });
+}
+
+async function sendWhatsAppImage(params: {
+  to: string;
+  customerName: string | null;
+  imageUrl: string;
+  caption: string;
+}): Promise<string | null> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !params.imageUrl) return null;
+
+  const safeCaption = params.caption.trim().slice(0, 1024);
+
+  const payload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: params.to,
+    type: "image",
+    image: {
+      link: params.imageUrl,
+      caption: safeCaption,
+    },
+  };
+
+  const res = await fetch(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    }
+  );
+
+  const data = (await res.json().catch(() => ({}))) as {
+    messages?: Array<{ id?: string }>;
+  };
+  const waMessageId = data.messages?.[0]?.id?.trim() || null;
+
+  const supabase = getSupabaseAdmin();
+  const { data: insertedRow } = await supabase
+    .from("whatsapp_messages")
+    .insert({
+      wa_message_id: waMessageId,
+      phone_number: params.to,
+      customer_name: params.customerName,
+      direction: "outbound",
+      message_type: "image",
+      body: `[Image] ${safeCaption}`,
+      status: res.ok ? "sent" : "failed",
+    })
+    .select("id")
+    .single();
+
+  return insertedRow?.id != null ? String(insertedRow.id) : null;
 }
 
 async function lookupInventoryBySkus(
@@ -459,140 +778,6 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
   }
 }
 
-async function sendWhatsAppMessage(params: {
-  to: string;
-  customerName: string | null;
-  text: string;
-  withOrderButtons?: boolean;
-}): Promise<string | null> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return null;
-
-  const bodyText = params.text.slice(0, params.withOrderButtons ? 1000 : 4096);
-
-  const payload = params.withOrderButtons
-    ? {
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "interactive",
-        interactive: {
-          type: "button",
-          body: { text: bodyText },
-          action: {
-            buttons: [
-              {
-                type: "reply",
-                reply: { id: "BTN_GET_TOTAL", title: "Get Total / Order" },
-              },
-              {
-                type: "reply",
-                reply: { id: "BTN_ADD_MORE", title: "Add More Items" },
-              },
-            ],
-          },
-        },
-      }
-    : {
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "text",
-        text: { preview_url: false, body: bodyText },
-      };
-
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      cache: "no-store",
-    }
-  );
-
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-  const waMessageId = data.messages?.[0]?.id?.trim() || null;
-
-  const supabase = getSupabaseAdmin();
-  const { data: insertedRow } = await supabase
-    .from("whatsapp_messages")
-    .insert({
-      wa_message_id: waMessageId,
-      phone_number: params.to,
-      customer_name: params.customerName,
-      direction: "outbound",
-      message_type: params.withOrderButtons ? "interactive" : "text",
-      body: params.text,
-      status: res.ok ? "sent" : "failed",
-    })
-    .select("id")
-    .single();
-
-  return insertedRow?.id != null ? String(insertedRow.id) : null;
-}
-
-async function sendWhatsAppImage(params: {
-  to: string;
-  customerName: string | null;
-  imageUrl: string;
-  caption: string;
-}): Promise<string | null> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !params.imageUrl) return null;
-
-  const safeCaption = params.caption.trim().slice(0, 1024);
-
-  const payload = {
-    messaging_product: "whatsapp",
-    recipient_type: "individual",
-    to: params.to,
-    type: "image",
-    image: {
-      link: params.imageUrl,
-      caption: safeCaption,
-    },
-  };
-
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      cache: "no-store",
-    }
-  );
-
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-  const waMessageId = data.messages?.[0]?.id?.trim() || null;
-
-  const supabase = getSupabaseAdmin();
-  const { data: insertedRow } = await supabase
-    .from("whatsapp_messages")
-    .insert({
-      wa_message_id: waMessageId,
-      phone_number: params.to,
-      customer_name: params.customerName,
-      direction: "outbound",
-      message_type: "image",
-      body: `[Image] ${safeCaption}`,
-      status: res.ok ? "sent" : "failed",
-    })
-    .select("id")
-    .single();
-
-  return insertedRow?.id != null ? String(insertedRow.id) : null;
-}
-
 async function cancelLatestWaOrderInSupabase(
   phone: string
 ): Promise<string | null> {
@@ -756,6 +941,8 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
+  let effectiveTextBody = params.textBody;
+
   // 0. Handle WhatsApp Catalog Cart Orders directly against Supabase inventory
   if (params.messageType === "order" && params.orderPayload) {
     const requested = params.orderPayload.product_items || [];
@@ -801,20 +988,29 @@ export async function handleAutoBotReply(params: {
     if (oosLines.length > 0) {
       reply += `\n\nUnavailable:\n${oosLines.join("\n")}`;
     }
-    reply += `\n\nSubtotal: KD ${subtotal.toFixed(3)}\nDelivery: KD ${shippingFee.toFixed(3)}\n*Total: KD ${total.toFixed(3)}*\n\n${ADDRESS_FORM_TEMPLATE}`;
+    reply += `\n\nSubtotal: KD ${subtotal.toFixed(3)}\nDelivery: KD ${shippingFee.toFixed(3)}\n*Total: KD ${total.toFixed(3)}*`;
 
-    await sendWhatsAppMessage({
-      to: params.phone,
-      customerName: params.customerName,
-      text: reply,
-    });
+    const saved = await getLastSavedAddress(params.phone);
+    if (saved) {
+      await sendSavedAddressChoiceButtons({
+        to: params.phone,
+        customerName: params.customerName,
+        bodyText: `${reply}\n\nSaved address:\n${saved.summaryText}`,
+      });
+    } else {
+      await sendWhatsAppAddressFlow({
+        to: params.phone,
+        customerName: params.customerName,
+        bodyText: reply,
+      });
+    }
     return;
   }
 
-  // 1. Handle "Add More Items" button quickly without Gemini
+  // 1. Handle "Add More Items" button quickly
   if (
-    params.textBody.includes("Add More Items") ||
-    params.textBody.includes("BTN_ADD_MORE")
+    effectiveTextBody.includes("Add More Items") ||
+    effectiveTextBody.includes("BTN_ADD_MORE")
   ) {
     await sendWhatsAppMessage({
       to: params.phone,
@@ -824,8 +1020,57 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
-  // 2. Real DB Cancel + Hard session reset
-  if (params.messageType === "text" && isCancelCommand(params.textBody)) {
+  // 2. Handle WhatsApp Flow address form submission directly
+  if (effectiveTextBody.startsWith("[FLOW_ADDRESS_SUBMIT]")) {
+    const rawJson = effectiveTextBody
+      .replace("[FLOW_ADDRESS_SUBMIT]", "")
+      .trim();
+    try {
+      const f = JSON.parse(rawJson) as Record<string, string>;
+      effectiveTextBody = `Name: ${f.customer_name || ""}\nGovernorate: ${f.governorate || ""}\nArea: ${f.area || ""}\nBlock: ${f.block || ""}\nStreet: ${f.street || ""}\nHouse/Building: ${f.house || ""}\nFloor/Apt: ${f.floor_apt || ""}`;
+    } catch {
+      await sendWhatsAppAddressFlow({
+        to: params.phone,
+        customerName: params.customerName,
+        bodyText:
+          "Could not read form details. Please fill the delivery form again.",
+      });
+      return;
+    }
+  }
+
+  // 3. Handle "New Address" button -> open WhatsApp Flow pop-up form
+  if (
+    effectiveTextBody.includes("New Address") ||
+    effectiveTextBody.includes("BTN_NEW_ADDR")
+  ) {
+    await sendWhatsAppAddressFlow({
+      to: params.phone,
+      customerName: params.customerName,
+      bodyText: "Tap below to fill your Kuwait delivery address:",
+    });
+    return;
+  }
+
+  // 4. Handle "Use Saved Address" button -> inject last saved address from Supabase
+  if (
+    effectiveTextBody.includes("Use Saved Address") ||
+    effectiveTextBody.includes("BTN_USE_SAVED_ADDR")
+  ) {
+    const saved = await getLastSavedAddress(params.phone);
+    if (!saved) {
+      await sendWhatsAppAddressFlow({
+        to: params.phone,
+        customerName: params.customerName,
+        bodyText: "No saved address found. Please fill your delivery address:",
+      });
+      return;
+    }
+    effectiveTextBody = `Confirm COD order with my saved address:\nName: ${saved.customer_name}\nGovernorate: ${saved.governorate}\nArea: ${saved.area}\nAddress: ${saved.address_1}\nMap: ${saved.location_pin_url}`;
+  }
+
+  // 5. Real DB Cancel + Hard session reset
+  if (params.messageType === "text" && isCancelCommand(effectiveTextBody)) {
     const supabase = getSupabaseAdmin();
     const cancelledOrderNum = await cancelLatestWaOrderInSupabase(params.phone);
 
@@ -859,7 +1104,7 @@ export async function handleAutoBotReply(params: {
       .select("direction, body")
       .eq("phone_number", params.phone)
       .order("created_at", { ascending: false })
-      .limit(60);
+      .limit(20);
 
     const chronological = (history ?? []).reverse();
 
@@ -893,15 +1138,15 @@ export async function handleAutoBotReply(params: {
 
     const isImage = params.messageType === "image" && Boolean(params.imageId);
     const isAudio = params.messageType === "audio" && Boolean(params.audioId);
-    const cleanCaption = params.textBody
+    const cleanCaption = effectiveTextBody
       .replace(/^\[Image\]\s*/i, "")
       .replace(/^\[Image received\]$/i, "")
       .trim();
     const hasCaptionQuestion = isImage && cleanCaption.length > 0;
 
     const isGetTotalBtn =
-      params.textBody.includes("Get Total / Order") ||
-      params.textBody.includes("BTN_GET_TOTAL");
+      effectiveTextBody.includes("Get Total / Order") ||
+      effectiveTextBody.includes("BTN_GET_TOTAL");
 
     let quotedContext = "";
     if (params.replyToWaMessageId) {
@@ -921,7 +1166,7 @@ export async function handleAutoBotReply(params: {
     }
 
     let inventoryContext = "";
-    const lookupQuery = hasCaptionQuestion ? cleanCaption : params.textBody;
+    const lookupQuery = hasCaptionQuestion ? cleanCaption : effectiveTextBody;
     if (
       !isAudio &&
       !isGetTotalBtn &&
@@ -981,11 +1226,11 @@ export async function handleAutoBotReply(params: {
       }
     } else if (isGetTotalBtn) {
       currentParts.push({
-        text: `The customer clicked 'Get Total / Order'. List EVERY noted item in this active session numbered with SKU & price in KD (3 decimals), then show Subtotal, Delivery (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Then paste this exact form:\n${ADDRESS_FORM_TEMPLATE}`,
+        text: "The customer clicked 'Get Total / Order'. List ONLY the noted items in this active session numbered with SKU & price in KD (3 decimals), then Subtotal, Delivery (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Do NOT include any address form template or extra questions—the system will attach the Saved Address buttons / Flow form automatically.",
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}${quotedContext}${inventoryContext}\n\n[Instruction: Brand-short mode (1 line max, NO "bhai"/"ji bhai"). If sending [[SEND_IMAGE:SKU]] tags, DO NOT repeat a 1-5 text list—write only "Swipe-reply on any photo to select it." If [INVENTORY_LOOKUP] is EMPTY and no [QUOTED_REPLY_CONTEXT], say it is not found in catalog. If customer is selecting a quoted product ("ye", "ye wali", "1 pc"), reply ONLY '✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)' without sending images. Never emit order_json without Name, Area, Block, Street, and House/Building (or Google Maps pin)!]`,
+        text: `${effectiveTextBody}${quotedContext}${inventoryContext}\n\n[Instruction: Brand-short mode (1 line max, NO "bhai"/"ji bhai"). If sending [[SEND_IMAGE:SKU]] tags, DO NOT repeat a 1-5 text list—write only "Swipe-reply on any photo to select it." If [INVENTORY_LOOKUP] is EMPTY and no [QUOTED_REPLY_CONTEXT], say it is not found in catalog. If customer is selecting a quoted product ("ye", "ye wali", "1 pc"), reply ONLY '✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)' without sending images. Never emit order_json without Name, Area, Block, Street, and House/Building (or Google Maps pin)!]`,
       });
     }
 
@@ -1028,6 +1273,28 @@ export async function handleAutoBotReply(params: {
 
     if (!rawReply) return;
 
+    // If customer clicked Get Total / Order, show summary + Saved Address buttons or WhatsApp Flow pop-up form
+    if (isGetTotalBtn) {
+      const summaryText = rawReply
+        .replace(/\[\[SEND_IMAGE:\s*[A-Za-z0-9_-]+\s*\]\]/gi, "")
+        .trim();
+      const saved = await getLastSavedAddress(params.phone);
+      if (saved) {
+        await sendSavedAddressChoiceButtons({
+          to: params.phone,
+          customerName: params.customerName,
+          bodyText: `${summaryText}\n\nSaved address:\n${saved.summaryText}`,
+        });
+      } else {
+        await sendWhatsAppAddressFlow({
+          to: params.phone,
+          customerName: params.customerName,
+          bodyText: summaryText,
+        });
+      }
+      return;
+    }
+
     // Extract [[SEND_IMAGE:SKU]] tags (max 5)
     const imageSkuMatches = Array.from(
       rawReply.matchAll(/\[\[SEND_IMAGE:\s*([A-Za-z0-9_-]+)\s*\]\]/gi)
@@ -1044,33 +1311,37 @@ export async function handleAutoBotReply(params: {
       try {
         const parsed = JSON.parse(jsonMatch[1]) as ParsedOrderJson;
         if (!isValidRealAddress(parsed)) {
-          cleanReplyText = ADDRESS_FORM_TEMPLATE;
-        } else {
-          const saved = await saveConfirmedOrderToSupabase({
-            phone: params.phone,
-            fallbackName: params.customerName,
-            orderData: parsed,
+          await sendWhatsAppAddressFlow({
+            to: params.phone,
+            customerName: params.customerName,
+            bodyText: "Please complete your Kuwait delivery address:",
           });
-          if (saved) {
-            cleanReplyText = `✅ *Order #${saved.orderNumber} Confirmed!*\n• Items: ${saved.itemCount}\n• Subtotal: KD ${saved.subtotal.toFixed(3)}\n• Delivery: KD ${saved.shippingFee.toFixed(3)}\n• *Total (COD): KD ${saved.total.toFixed(3)}*\n\nThank you for shopping with Shop & Hope Kuwait.`;
+          return;
+        }
+        const saved = await saveConfirmedOrderToSupabase({
+          phone: params.phone,
+          fallbackName: params.customerName,
+          orderData: parsed,
+        });
+        if (saved) {
+          cleanReplyText = `✅ *Order #${saved.orderNumber} Confirmed!*\n• Items: ${saved.itemCount}\n• Subtotal: KD ${saved.subtotal.toFixed(3)}\n• Delivery: KD ${saved.shippingFee.toFixed(3)}\n• *Total (COD): KD ${saved.total.toFixed(3)}*\n\nThank you for shopping with Shop & Hope Kuwait.`;
 
-            await supabase.from("whatsapp_messages").insert({
-              wa_message_id: null,
-              phone_number: params.phone,
-              customer_name: params.customerName,
-              direction: "outbound",
-              message_type: "text",
-              body: `${SESSION_RESET_MARKER} Order #${saved.orderNumber} completed.`,
-              status: "sent",
-            });
-          }
+          await supabase.from("whatsapp_messages").insert({
+            wa_message_id: null,
+            phone_number: params.phone,
+            customer_name: params.customerName,
+            direction: "outbound",
+            message_type: "text",
+            body: `${SESSION_RESET_MARKER} Order #${saved.orderNumber} completed.`,
+            status: "sent",
+          });
         }
       } catch (e) {
         console.error("[wa-bot] Failed to parse order_json:", e);
       }
     }
 
-    // 1. Send product images requested via [[SEND_IMAGE:SKU]] with 300ms spacing
+    // 1. Send product images requested via [[SEND_IMAGE:SKU]]
     let sentImagesCount = 0;
     if (uniqueImageSkus.length > 0 && !params.replyToWaMessageId) {
       const imgLookup = await lookupInventoryBySkus(uniqueImageSkus);
@@ -1084,7 +1355,7 @@ export async function handleAutoBotReply(params: {
             caption: `${item.name || item.sku}\nSKU: ${item.sku} — KD ${item.unitPrice.toFixed(3)}${item.inStock ? "" : " (Out of stock)"}`,
           });
           sentImagesCount++;
-          await sleep(300);
+          await sleep(100);
         } else {
           console.warn(`[wa-bot] Missing imageUrl for SKU: ${sku}`);
         }
@@ -1096,7 +1367,6 @@ export async function handleAutoBotReply(params: {
 
     let sentRowId: string | null = null;
     if (sentImagesCount > 0) {
-      // Never repeat a 1-5 text list below photos that already have captions
       sentRowId = await sendWhatsAppMessage({
         to: params.phone,
         customerName: params.customerName,
@@ -1120,7 +1390,12 @@ export async function handleAutoBotReply(params: {
     }
 
     // 3. Follow-up button prompt after plain customer product image upload
-    if (isImage && !hasCaptionQuestion && !isNotedConfirmation && sentRowId !== null) {
+    if (
+      isImage &&
+      !hasCaptionQuestion &&
+      !isNotedConfirmation &&
+      sentRowId !== null
+    ) {
       await sleep(3000);
 
       const { data: latestOutbound } = await supabase

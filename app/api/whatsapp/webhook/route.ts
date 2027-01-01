@@ -37,6 +37,11 @@ interface WaMessage {
     type?: string;
     button_reply?: { title?: string; id?: string };
     list_reply?: { title?: string; id?: string };
+    nfm_reply?: {
+      response_json?: string;
+      body?: string;
+      name?: string;
+    };
   };
   order?: {
     catalog_id?: string;
@@ -188,6 +193,12 @@ function extractMessageContent(msg: WaMessage): {
     };
   }
   if (msgType === "interactive") {
+    if (msg.interactive?.nfm_reply?.response_json) {
+      return {
+        messageType: "interactive",
+        body: `[FLOW_ADDRESS_SUBMIT] ${msg.interactive.nfm_reply.response_json}`,
+      };
+    }
     const title =
       msg.interactive?.button_reply?.title?.trim() ||
       msg.interactive?.list_reply?.title?.trim();
@@ -328,7 +339,7 @@ export async function POST(request: Request): Promise<NextResponse> {
             }
           }
 
-          // Trigger Gemini AI auto-reply for text, image, audio, interactive, and catalog order messages
+          // Trigger AI auto-reply / Flow / Saved Address checkout
           for (const msg of value.messages) {
             const phone = normalizePhone(msg.from);
             if (!phone) continue;
