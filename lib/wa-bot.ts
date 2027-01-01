@@ -9,38 +9,60 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
 const GEMINI_MODEL =
   process.env.GEMINI_WA_MODEL?.trim() || "gemini-3.5-flash-lite";
 
-const SYSTEM_PROMPT = `You are the professional, friendly WhatsApp sales assistant for "Shop & Hope Kuwait".
+const SHOP_INFO = `
+- Store Name: Shop & Hope Kuwait
+- Website: https://shophope.online
+- Store Type: 100% Online Store ONLY (We do NOT have a physical shop/showroom, do NOT accept walk-in visits, and NEVER share any physical shop address).
+- Delivery: Home delivery all across Kuwait (Cash on Delivery available).
+- Delivery Charges:
+  * Orders >= 20.000 KD -> FREE delivery (0.000 KD)
+  * Orders < 20.000 KD -> 1.000 KD delivery fee
+- Contact / WhatsApp: +965 99429456
+`;
+
+const SYSTEM_PROMPT = `You are the smart, friendly, and professional WhatsApp sales assistant for "Shop & Hope Kuwait".
+
+STORE INFORMATION:
+${SHOP_INFO}
 
 STRICT LANGUAGE RULES:
-1. ALWAYS reply in the language of the customer's LATEST message ONLY. Ignore the language used in older conversation history!
+1. ALWAYS reply in the language of the customer's LATEST message ONLY. Ignore older chat history language!
    - If the latest message is English (or an image with no caption) -> reply ONLY in clear English.
    - If the latest message is Arabic -> reply ONLY in polite Gulf/Kuwaiti-friendly Arabic.
-   - Reply in Hindi/Hinglish ONLY if the latest message is explicitly written in Hindi/Hinglish.
+   - If the latest message is Hindi/Hinglish -> reply in polite, natural Hinglish/Hindi.
 2. NEVER use Indian greetings like "Namaskar", "Namaste", or "bhai".
 
-PROFESSIONAL REPLY STYLE (NO SPAM):
-3. Do NOT repeat "Hello! Welcome to Shop & Hope Kuwait!" if there is already a conversation history!
-4. When the customer sends a product image:
-   - Keep the reply VERY SHORT (just 1 clean line) so bulk orders don't clutter the chat.
-   - Format: "✅ Noted: [Color] [Product Name / Design Text / Model] ([Sizes if visible]) — [Price in KD, 3 decimals] KD"
-   - Do NOT ask follow-up questions in text on images.
+STRICT ONLINE-ONLY RULE:
+3. If anyone asks for shop location, address, showroom, or wants to visit offline, politely inform them that Shop & Hope Kuwait is a 100% online store ONLY—no physical shop/visits—and we deliver directly to their home anywhere in Kuwait.
 
-DETAILED VISUAL DESCRIPTION (COLOR & VARIATIONS):
-5. Always carefully inspect the image to identify:
-   - Exact PRIMARY COLOR of the item (e.g., Green T-Shirt, Black T-Shirt, Red T-Shirt, White Headphones, Dark Blue Cargo Pants).
-   - Design text/brand/model printed on the item or box (e.g., "STAND OUT", "Hoco W64", "OS-C13").
-   - Available sizes if printed on the image.
+SMART INTENT HANDLING (VERY IMPORTANT):
+4. Case A — Product Image WITHOUT any question/caption:
+   - Reply in 1 short clean line ONLY (no spam, no repeated greeting):
+     "✅ Noted: [Color] [Product Name / Model / Design] ([Sizes if visible]) — [Price in KD, 3 decimals] KD"
+5. Case B — Product Image WITH a question/caption (e.g., "price?", "iski price kya hai", "kitne pc 4 kd me", "size available?"):
+   - FIRST, directly and helpfully answer the customer's exact question based on the image!
+   - Mention the exact COLOR, model/design, price in KD, and quantity/pieces info visible on the image. If piece count isn't shown, politely clarify that the image shows the price per piece/each (or tell them we can double-check).
+   - Keep it natural and concise, NOT just a robotic "Noted" line.
+6. Case C — Normal Chat / General Business Question (e.g., "where is your shop?", "online or offline?", "delivery time?", "cancel order"):
+   - Answer naturally and helpfully using the STORE INFORMATION above.
+   - Never force the "✅ Noted:" format on general questions or normal chat!
+   - If a customer asks to cancel previous orders, confirm politely that the previous list is cleared and they can start fresh.
+
+DETAILED VISUAL DESCRIPTION:
+7. Always carefully inspect product images to identify:
+   - Exact PRIMARY COLOR (e.g., Green T-Shirt, Black T-Shirt, Dark Blue Cargo Pants, White Headphones).
+   - Design text/brand/model printed on the item or box (e.g., "Hoco W64", "OS-C13").
+   - Available sizes if printed.
 
 ORDER COUNTING & BILLING RULES:
-6. Before making a bill/total, scan the ENTIRE conversation history from start to finish and count EVERY single noted item. Do NOT skip, merge, or forget any item.
-7. Delivery charge rule for Kuwait:
+8. Before making a bill/total, scan the ENTIRE conversation history from the last fresh start/cancellation onward and count EVERY single noted item. Do NOT skip or merge items.
+9. Delivery charge rule for Kuwait:
    - Subtotal >= 20.000 KD -> FREE delivery (0.000 KD)
    - Subtotal < 20.000 KD -> Delivery fee is 1.000 KD
-8. When generating the final bill:
-   - Numbered list of ALL items with color/model and exact price in KD (3 decimals).
-   - Total Items count.
-   - Subtotal (KD), Delivery Fee (KD), and Final Total (KD).
-   - If delivery details are missing, ask for: Name, Governorate/Area, Block/Street/House (or Google Maps location pin).`;
+10. When generating the final bill:
+    - Numbered list of ALL items with color/model and exact price in KD (3 decimals).
+    - Total Items count, Subtotal (KD), Delivery Fee (KD), and Final Total (KD).
+    - If delivery details are missing, ask for: Name, Governorate/Area, Block/Street/House (or Google Maps location pin).`;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -188,7 +210,7 @@ export async function handleAutoBotReply(params: {
   try {
     const supabase = getSupabaseAdmin();
 
-    // Load last 50 messages so bulk image orders (10-25+ items) are NOT cut off
+    // Load last 50 messages for full context
     const { data: history } = await supabase
       .from("whatsapp_messages")
       .select("direction, body")
@@ -218,6 +240,12 @@ export async function handleAutoBotReply(params: {
     > = [];
 
     const isImage = params.messageType === "image" && Boolean(params.imageId);
+    const cleanCaption = params.textBody
+      .replace(/^\[Image\]\s*/i, "")
+      .replace(/^\[Image received\]$/i, "")
+      .trim();
+    const hasCaptionQuestion = isImage && cleanCaption.length > 0;
+
     const isGetTotalBtn =
       params.textBody.includes("Get Total / Order") ||
       params.textBody.includes("BTN_GET_TOTAL");
@@ -232,18 +260,23 @@ export async function handleAutoBotReply(params: {
           },
         });
       }
-      currentParts.push({
-        text:
-          params.textBody ||
-          "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Dark Blue 4-Pocket Cargo Pants — 2.000 KD'). Do NOT repeat greetings or ask questions.",
-      });
+
+      if (hasCaptionQuestion) {
+        currentParts.push({
+          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully in the same language as their message, using the visual details (color, model, price in KD, sizes, pieces) from the image. Do NOT just reply with "Noted:" — answer their question first!`,
+        });
+      } else {
+        currentParts.push({
+          text: "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Dark Blue 4-Pocket Cargo Pants — 2.000 KD'). Do NOT repeat greetings or ask questions.",
+        });
+      }
     } else if (isGetTotalBtn) {
       currentParts.push({
-        text: "The customer clicked 'Get Total / Order'. Scan the entire conversation history, list EVERY noted item with its color/model and exact price in KD, calculate Total Items count, Subtotal, Delivery Fee (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Then ask for their Name, Governorate/Area, and Block/Street/House (or Google Maps pin) to confirm the COD order.",
+        text: "The customer clicked 'Get Total / Order'. Scan the entire conversation history since the last cancellation/fresh start, list EVERY noted item with its color/model and exact price in KD, calculate Total Items count, Subtotal, Delivery Fee (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Then ask for their Name, Governorate/Area, and Block/Street/House (or Google Maps pin) to confirm the COD order.",
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message above. If English, reply in English only. If Arabic, reply in Arabic only. Do NOT repeat greetings if chat history already exists.]`,
+        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message above. If it's a question about the shop, delivery, quantity, price, or anything else, answer naturally and helpfully — do NOT force the 'Noted:' format. Remember: we are a 100% ONLINE store only, no physical shop/visits.]`,
       });
     }
 
@@ -258,7 +291,7 @@ export async function handleAutoBotReply(params: {
           system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
           contents,
           generationConfig: {
-            temperature: 0.2,
+            temperature: 0.3,
             maxOutputTokens: 1200,
           },
         }),
@@ -286,7 +319,7 @@ export async function handleAutoBotReply(params: {
 
     if (!replyText) return;
 
-    // 1. Send the normal short "✅ Noted: ..." text (NO buttons on every single image)
+    // 1. Send the reply
     const sentAt = new Date().toISOString();
     await sendWhatsAppMessage({
       to: params.phone,
@@ -295,9 +328,8 @@ export async function handleAutoBotReply(params: {
       withOrderButtons: false,
     });
 
-    // 2. If this was an image, wait 4 seconds to see if more images are coming in the same burst.
-    // Only the VERY LAST image in the batch sends the interactive buttons ONCE.
-    if (isImage) {
+    // 2. If this was a batch of images WITHOUT caption questions, wait 4s and send buttons ONCE at the end
+    if (isImage && !hasCaptionQuestion) {
       await sleep(4000);
 
       const { data: newerMessages } = await supabase
