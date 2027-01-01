@@ -11,6 +11,27 @@ const GEMINI_MODEL =
 
 const SESSION_RESET_MARKER = "[SESSION_RESET]";
 
+export interface WaOrderPayload {
+  catalog_id?: string;
+  text?: string;
+  product_items: Array<{
+    product_retailer_id: string;
+    quantity: number;
+    item_price: number;
+    currency: string;
+  }>;
+}
+
+interface VerifiedCatalogItem {
+  sku: string;
+  name: string;
+  unitPrice: number;
+  inStock: boolean;
+  stockQty: number | null;
+}
+
+type VerifiedCatalogMap = Record<string, VerifiedCatalogItem>;
+
 const SHOP_INFO = `
 - Store Name: Shop & Hope Kuwait
 - Website: https://shophope.online
@@ -27,12 +48,11 @@ const SYSTEM_PROMPT = `You are the senior, professional WhatsApp sales assistant
 STORE INFORMATION:
 ${SHOP_INFO}
 
-1. STRICT ANTI-LOSS PRICING & QUANTITY RULE (HIGHEST PRIORITY):
-   - Marketing images often show: box + product side by side, multiple angles, OR multiple color variations.
-   - The printed price is ALWAYS for **1 single piece (per piece / each)** ONLY.
-   - Treat it as a pack/set ONLY if explicit text like "2 PCS", "Pack of 2", "Set of 3", "Combo" is printed on the image.
-   - NEVER agree to give 2+ pieces for the single-item price just because the customer asks ("2 pc milenge na?", "all colors for 1 KD?"). Politely and FIRMLY clarify that extra items/boxes/colors are for display only, and multiply price by quantity if they want more pieces.
-   - NEVER guess or invent a price! If NO price tag (in KD) is visibly printed inside the image, DO NOT write "Noted: ... KD". Instead reply politely: "I couldn't see a price on this image. Please share the product price (or link from shophope.online) so I can add it to your order."
+1. STRICT INVENTORY & ANTI-HALLUCINATION RULE (HIGHEST PRIORITY):
+   - NEVER guess or invent a product price or stock status!
+   - When the system provides [INVENTORY_LOOKUP] results from Supabase, use ONLY those exact prices and stock statuses.
+   - If a product is NOT found in [INVENTORY_LOOKUP] and has NO clear price tag in the image, politely say: "Please wait 2 minutes—let me check with our team whether this exact item is available, and they will reply shortly."
+   - Marketing images often show box + product or multiple colors. Printed price is ALWAYS for **1 single piece (per piece / each)** ONLY unless explicit text like "2 PCS", "Pack of 2", "Set of 3", or "Combo" is printed.
 
 2. STRICT LANGUAGE RULES:
    - ALWAYS reply strictly in the language of the customer's LATEST message (or voice note) ONLY. Ignore older history language!
@@ -40,31 +60,31 @@ ${SHOP_INFO}
      * Latest message Arabic -> polite Gulf/Kuwaiti-friendly Arabic only.
      * Latest message Hindi/Hinglish -> polite Hinglish/Hindi only.
    - NEVER mix Hinglish with English in the same reply.
-   - NEVER use words like "bhai", "dost", "Namaskar", or "Namaste". Use polite neutral wording like "Ji" or "Hello".
 
 3. STRICT ONLINE-ONLY POLICY:
    - If asked for shop address, location, showroom, or visit, politely state we are a 100% ONLINE store only with home delivery across Kuwait.
 
-4. ACCURATE VISUAL EXTRACTION (NO HALLUCINATIONS):
-   - Identify the exact PRIMARY PRODUCT COLOR (do NOT confuse the box/packaging color with the product color—e.g. a black cable in a green box is a "Black Cable", NOT "Black and Green").
-   - If multiple product colors appear in the same photo (e.g., Black and Beige earphones, or Brown and Black headphones), do NOT merge them into one color—write "(Color? Black / Beige)" so the customer confirms which color they want.
-   - Always extract the SKU/code printed inside small black/white boxes (e.g. "-136124", "-130781", "-137748") and model name (e.g. "Hoco W64", "OS-C13", "JH-103-B").
-   - Only mention patterns (e.g. polka dot, striped) or sizes if clearly visible.
+4. ACCURATE VISUAL EXTRACTION:
+   - Identify the exact PRIMARY PRODUCT COLOR (do NOT confuse box/packaging color with product color).
+   - If multiple product colors appear in the same photo, write "(Color? Black / Beige)".
+   - Always extract SKU/code printed in small boxes (e.g. "-136124", "SH-TRACK-...").
 
 5. SMART INTENT HANDLING:
    - Case A (Image WITHOUT caption/question):
-     * If a clear price in KD is visible: Reply in 1 clean line ONLY (no greetings, no follow-up questions):
-       "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU if visible] — [Price in KD, 3 decimals] KD (1 pc)"
-     * If NO price is visible: Ask politely for the price or website link (do NOT invent a price).
-   - Case B (Image WITH caption/question): Directly and helpfully answer the customer's question first, clearly stating price is per piece (1 pc) if visible, or asking for the price/link if not visible.
-   - Case C (Voice note / Audio): Listen carefully, understand the customer's question/order request, and reply directly in the exact language spoken in the audio.
-   - Case D (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. Keep casual greetings brief and steer back to shopping/ordering. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
-   - Case E (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared and they can send new items.
+     * If verified in [INVENTORY_LOOKUP] or clear KD price tag visible:
+       "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU] — [Exact Price] KD (1 pc)"
+     * If OUT OF STOCK in [INVENTORY_LOOKUP]:
+       "❌ Sorry, [Product Name] ([SKU]) is currently out of stock."
+     * If NOT found and NO price tag: politely ask to wait 2 minutes for our team to verify.
+   - Case B (Image WITH caption/question): Directly answer the customer's question using [INVENTORY_LOOKUP] data when available.
+   - Case C (Voice note / Audio): Listen carefully and reply directly in the exact language spoken.
+   - Case D (General Q&A / Shop info / Human request): Keep casual greetings brief and steer back to shopping.
+   - Case E (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared.
 
 6. ORDER BILLING & STRICT ADDRESS VALIDATION (JSON):
    - Before calculating a bill, scan the conversation history ONLY AFTER the last "${SESSION_RESET_MARKER}" marker. Count EVERY noted item accurately.
    - Kuwait delivery fee: Subtotal >= 20.000 KD -> 0.000 KD (FREE); Subtotal < 20.000 KD -> 1.000 KD.
-   - CRITICAL: NEVER emit \`\`\`order_json\`\`\` if the customer says "same address", "previous address", "purana address", or hasn't written their actual Area + Block/Street/House number (or Google Maps link)! In that case, politely ask them to type their exact delivery address.
+   - CRITICAL: NEVER emit \`\`\`order_json\`\`\` if the customer says "same address", "previous address", "purana address", or hasn't written their actual Area + Block/Street/House number (or Google Maps link)!
    - ONLY when the customer has explicitly provided real delivery details (Name, Governorate/Area, Block/Street/House or Map Pin) to confirm the COD order, end your message with:
 \`\`\`order_json
 {
@@ -89,7 +109,6 @@ function sleep(ms: number): Promise<void> {
 function isCancelCommand(text: string): boolean {
   const lower = text.trim().toLowerCase();
   if (!lower) return false;
-  // Never treat address-related messages as cancel commands
   if (
     lower.includes("address") ||
     lower.includes("pata") ||
@@ -138,11 +157,119 @@ function isValidRealAddress(orderData: ParsedOrderJson): boolean {
     "not provided",
     "n/a",
   ];
-  if (vaguePatterns.some((p) => combined.includes(p))) {
-    return false;
+  return !vaguePatterns.some((p) => combined.includes(p));
+}
+
+async function lookupInventoryBySkus(
+  skus: string[]
+): Promise<VerifiedCatalogMap> {
+  const map: VerifiedCatalogMap = {};
+  const cleanSkus = Array.from(
+    new Set(skus.map((s) => s.trim()).filter(Boolean))
+  );
+  if (cleanSkus.length === 0) return map;
+
+  const supabase = getSupabaseAdmin();
+
+  const { data: variations } = await supabase
+    .from("product_variations")
+    .select("sku, name, regular_price, sale_price, in_stock, stock_qty, published")
+    .in("sku", cleanSkus)
+    .eq("published", true);
+
+  for (const v of variations || []) {
+    const sku = String(v.sku || "").trim();
+    const sale = Number(v.sale_price);
+    const reg = Number(v.regular_price);
+    const unitPrice =
+      Number.isFinite(sale) && sale > 0
+        ? sale
+        : Number.isFinite(reg) && reg >= 0
+          ? reg
+          : 0;
+    const stockQty = typeof v.stock_qty === "number" ? v.stock_qty : null;
+    const inStock = v.in_stock === true && (stockQty === null || stockQty > 0);
+    map[sku] = {
+      sku,
+      name: String(v.name || sku).trim(),
+      unitPrice,
+      inStock,
+      stockQty,
+    };
   }
 
-  return true;
+  const remainingSkus = cleanSkus.filter((s) => !map[s]);
+  if (remainingSkus.length > 0) {
+    const { data: products } = await supabase
+      .from("products")
+      .select("sku, name, regular_price, sale_price, in_stock, stock_qty, published")
+      .in("sku", remainingSkus)
+      .eq("published", true);
+
+    for (const p of products || []) {
+      const sku = String(p.sku || "").trim();
+      const sale = Number(p.sale_price);
+      const reg = Number(p.regular_price);
+      const unitPrice =
+        Number.isFinite(sale) && sale > 0
+          ? sale
+          : Number.isFinite(reg) && reg >= 0
+            ? reg
+            : 0;
+      const stockQty = typeof p.stock_qty === "number" ? p.stock_qty : null;
+      const inStock = p.in_stock === true && (stockQty === null || stockQty > 0);
+      map[sku] = {
+        sku,
+        name: String(p.name || sku).trim(),
+        unitPrice,
+        inStock,
+        stockQty,
+      };
+    }
+  }
+
+  return map;
+}
+
+async function searchInventoryByKeyword(
+  queryText: string
+): Promise<VerifiedCatalogItem[]> {
+  const cleaned = queryText
+    .replace(/[^\w\s-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3)
+    .slice(0, 3);
+  if (cleaned.length === 0) return [];
+
+  const supabase = getSupabaseAdmin();
+  const term = cleaned[0];
+
+  const { data: products } = await supabase
+    .from("products")
+    .select("sku, name, regular_price, sale_price, in_stock, stock_qty")
+    .eq("published", true)
+    .or(`name.ilike.%${term}%,sku.ilike.%${term}%`)
+    .limit(5);
+
+  return (products || []).map((p) => {
+    const sale = Number(p.sale_price);
+    const reg = Number(p.regular_price);
+    const unitPrice =
+      Number.isFinite(sale) && sale > 0
+        ? sale
+        : Number.isFinite(reg) && reg >= 0
+          ? reg
+          : 0;
+    const stockQty = typeof p.stock_qty === "number" ? p.stock_qty : null;
+    return {
+      sku: String(p.sku || "").trim(),
+      name: String(p.name || "Product").trim(),
+      unitPrice,
+      inStock: p.in_stock === true && (stockQty === null || stockQty > 0),
+      stockQty,
+    };
+  });
 }
 
 async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
@@ -257,7 +384,6 @@ async function sendWhatsAppMessage(params: {
     .select("id")
     .single();
 
-  // Works for both numeric IDs and UUID string IDs
   return insertedRow?.id != null ? String(insertedRow.id) : null;
 }
 
@@ -417,15 +543,70 @@ export async function handleAutoBotReply(params: {
   textBody: string;
   imageId?: string;
   audioId?: string;
+  orderPayload?: WaOrderPayload;
 }): Promise<void> {
-  if (!GEMINI_API_KEY) return;
+  if (!GEMINI_API_KEY && params.messageType !== "order") return;
   if (
     params.messageType !== "text" &&
     params.messageType !== "image" &&
     params.messageType !== "audio" &&
+    params.messageType !== "order" &&
     params.messageType !== "interactive" &&
     params.messageType !== "button"
   ) {
+    return;
+  }
+
+  // 0. Handle WhatsApp Catalog Cart Orders directly against Supabase inventory
+  if (params.messageType === "order" && params.orderPayload) {
+    const requested = params.orderPayload.product_items || [];
+    const verifiedMap = await lookupInventoryBySkus(
+      requested.map((r) => r.product_retailer_id)
+    );
+
+    const lines: string[] = [];
+    const oosLines: string[] = [];
+    let subtotal = 0;
+
+    for (const req of requested) {
+      const dbItem = verifiedMap[req.product_retailer_id];
+      const qty = Math.max(1, Number(req.quantity || 1));
+
+      if (!dbItem || !dbItem.inStock) {
+        oosLines.push(`• ${dbItem?.name || req.product_retailer_id} (Out of stock)`);
+        continue;
+      }
+
+      const lineTotal = dbItem.unitPrice * qty;
+      subtotal += lineTotal;
+      lines.push(
+        `• ${dbItem.name} (${dbItem.sku}) x${qty} — KD ${lineTotal.toFixed(3)}`
+      );
+    }
+
+    if (lines.length === 0) {
+      await sendWhatsAppMessage({
+        to: params.phone,
+        customerName: params.customerName,
+        text: `Sorry, the selected catalog item(s) are currently out of stock:\n${oosLines.join("\n")}\n\nPlease browse other available items in our catalog or message us for alternatives.`,
+      });
+      return;
+    }
+
+    const shippingFee = subtotal >= 20 ? 0 : 1;
+    const total = subtotal + shippingFee;
+
+    let reply = `✅ *Catalog Order Received!*\n${lines.join("\n")}`;
+    if (oosLines.length > 0) {
+      reply += `\n\n⚠️ Currently unavailable:\n${oosLines.join("\n")}`;
+    }
+    reply += `\n\n• Subtotal: KD ${subtotal.toFixed(3)}\n• Delivery: KD ${shippingFee.toFixed(3)}\n• *Total: KD ${total.toFixed(3)}*\n\nTo confirm your Cash on Delivery (COD) order, please reply with your *Name, Governorate/Area, and Block/Street/House* (or share a Google Maps location pin).`;
+
+    await sendWhatsAppMessage({
+      to: params.phone,
+      customerName: params.customerName,
+      text: reply,
+    });
     return;
   }
 
@@ -437,7 +618,7 @@ export async function handleAutoBotReply(params: {
     await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
-      text: "Sure! Please send the next product images whenever you're ready.",
+      text: "Sure! Please send the next product images or browse our WhatsApp Catalog whenever you're ready.",
     });
     return;
   }
@@ -472,7 +653,6 @@ export async function handleAutoBotReply(params: {
   try {
     const supabase = getSupabaseAdmin();
 
-    // Load last 60 messages for full context
     const { data: history } = await supabase
       .from("whatsapp_messages")
       .select("direction, body")
@@ -482,7 +662,6 @@ export async function handleAutoBotReply(params: {
 
     const chronological = (history ?? []).reverse();
 
-    // Slice history starting AFTER the most recent [SESSION_RESET] marker
     let startIdx = 0;
     for (let i = chronological.length - 1; i >= 0; i--) {
       if (String(chronological[i].body || "").includes(SESSION_RESET_MARKER)) {
@@ -523,6 +702,22 @@ export async function handleAutoBotReply(params: {
       params.textBody.includes("Get Total / Order") ||
       params.textBody.includes("BTN_GET_TOTAL");
 
+    let inventoryContext = "";
+    const lookupQuery = hasCaptionQuestion ? cleanCaption : params.textBody;
+    if (!isAudio && !isGetTotalBtn && lookupQuery.length >= 3) {
+      const matches = await searchInventoryByKeyword(lookupQuery);
+      if (matches.length > 0) {
+        inventoryContext =
+          "\n\n[INVENTORY_LOOKUP from Supabase]:\n" +
+          matches
+            .map(
+              (m) =>
+                `- SKU: ${m.sku} | Name: ${m.name} | Price: KD ${m.unitPrice.toFixed(3)} | Status: ${m.inStock ? "IN STOCK" : "OUT OF STOCK"}`
+            )
+            .join("\n");
+      }
+    }
+
     if (isAudio && params.audioId) {
       const media = await downloadMetaMediaAsBase64(params.audioId);
       if (!media) {
@@ -536,10 +731,7 @@ export async function handleAutoBotReply(params: {
 
       const cleanMime = media.mimeType.split(";")[0].trim() || "audio/ogg";
       currentParts.push({
-        inline_data: {
-          mime_type: cleanMime,
-          data: media.base64,
-        },
+        inline_data: { mime_type: cleanMime, data: media.base64 },
       });
       currentParts.push({
         text: "Listen to this customer voice message carefully and reply directly in the exact language they spoke (English, Arabic, or Hinglish/Hindi). Follow all Shop & Hope Kuwait rules (online-only, 1 pc pricing, free delivery >= 20 KD else 1 KD, never guess prices). NEVER emit order_json unless the customer explicitly provided a real Area + Block/Street/House or Google Maps pin.",
@@ -548,20 +740,17 @@ export async function handleAutoBotReply(params: {
       const media = await downloadMetaMediaAsBase64(params.imageId);
       if (media) {
         currentParts.push({
-          inline_data: {
-            mime_type: media.mimeType,
-            data: media.base64,
-          },
+          inline_data: { mime_type: media.mimeType, data: media.base64 },
         });
       }
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully strictly in the same language as their message. IMPORTANT: Box + product or multiple colors/angles shown in one photo is for display ONLY — price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed. NEVER guess or invent a price if no KD price tag is visible on the image. Do not confuse box color with product color. Mention SKU code if visible.`,
+          text: `Customer sent this image with the message: "${cleanCaption}"${inventoryContext}\n\nAnswer directly in the same language as their message. IMPORTANT: NEVER guess a price if no KD price tag is visible and it is not in [INVENTORY_LOOKUP]. In that case ask them to wait 2 minutes for our team to verify. Price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed.`,
         });
       } else {
         currentParts.push({
-          text: "If a clear price tag (in KD) is printed on this image, extract the exact product COLOR (do not confuse box color with product color; if 2+ product colors appear write 'Color? X/Y'), product name/model, SKU code (if visible in a small box), and price in KD, and reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. If NO price is printed on the image, do NOT guess a price—politely ask for the price or shophope.online link.",
+          text: `If a clear price tag (in KD) is printed on this image (or matched in [INVENTORY_LOOKUP]), reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. If NO price is printed and no inventory match exists, do NOT guess—politely reply that our team will check and confirm in 2 minutes.${inventoryContext}`,
         });
       }
     } else if (isGetTotalBtn) {
@@ -570,14 +759,14 @@ export async function handleAutoBotReply(params: {
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never use "bhai". Never agree to 2+ pieces for a single-item price. NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
+        text: `${params.textBody}${inventoryContext}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never invent prices/stock not in [INVENTORY_LOOKUP]. NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
       });
     }
 
     contents.push({ role: "user", parts: currentParts });
 
     const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY!)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -613,7 +802,6 @@ export async function handleAutoBotReply(params: {
 
     if (!rawReply) return;
 
-    // Parse & strip hidden order_json block if present
     let cleanReplyText = rawReply;
     const jsonMatch = rawReply.match(/```order_json\s*([\s\S]*?)\s*```/i);
     if (jsonMatch) {
@@ -632,7 +820,6 @@ export async function handleAutoBotReply(params: {
           if (saved) {
             cleanReplyText += `\n\n🆔 *Order #${saved.orderNumber}* confirmed & saved!\n• Items: ${saved.itemCount}\n• Subtotal: KD ${saved.subtotal.toFixed(3)}\n• Delivery: KD ${saved.shippingFee.toFixed(3)}\n• *Final Total: KD ${saved.total.toFixed(3)}*`;
 
-            // Insert hard session reset so the NEXT order never mixes with this one
             await supabase.from("whatsapp_messages").insert({
               wa_message_id: null,
               phone_number: params.phone,
@@ -649,7 +836,6 @@ export async function handleAutoBotReply(params: {
       }
     }
 
-    // 1. Send the reply and capture its unique DB row ID (supports UUID or number)
     const sentRowId = await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
@@ -657,8 +843,6 @@ export async function handleAutoBotReply(params: {
       withOrderButtons: false,
     });
 
-    // 2. If this was a batch of images WITHOUT caption questions, wait 3s.
-    // ONLY the message whose DB `id` is STILL the latest outbound sends the buttons ONCE!
     if (isImage && !hasCaptionQuestion && sentRowId !== null) {
       await sleep(3000);
 

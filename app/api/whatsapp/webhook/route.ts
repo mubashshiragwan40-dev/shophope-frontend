@@ -2,7 +2,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
-import { handleAutoBotReply } from "@/lib/wa-bot";
+import { handleAutoBotReply, type WaOrderPayload } from "@/lib/wa-bot";
 
 interface WaContact {
   wa_id?: string;
@@ -33,6 +33,16 @@ interface WaMessage {
     type?: string;
     button_reply?: { title?: string; id?: string };
     list_reply?: { title?: string; id?: string };
+  };
+  order?: {
+    catalog_id?: string;
+    text?: string;
+    product_items?: Array<{
+      product_retailer_id?: string;
+      quantity?: number | string;
+      item_price?: number | string;
+      currency?: string;
+    }>;
   };
 }
 
@@ -86,7 +96,6 @@ function verifySignature(
   signatureHeader: string | null
 ): boolean {
   const appSecret = process.env.META_WA_APP_SECRET?.trim();
-  // Allow local/initial testing only if META_WA_APP_SECRET is not configured yet.
   if (!appSecret) return true;
   if (!signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
 
@@ -105,8 +114,37 @@ function verifySignature(
 function extractMessageContent(msg: WaMessage): {
   messageType: string;
   body: string;
+  orderPayload?: WaOrderPayload;
 } {
   const msgType = msg.type || "text";
+
+  if (msgType === "order" && msg.order) {
+    const items = Array.isArray(msg.order.product_items)
+      ? msg.order.product_items
+      : [];
+    const summary = items
+      .map(
+        (it) =>
+          `${it.product_retailer_id || "SKU"} x${it.quantity || 1} (${it.item_price ?? "?"} ${it.currency || "KWD"})`
+      )
+      .join(", ");
+    const note = msg.order.text?.trim() ? ` | Note: ${msg.order.text.trim()}` : "";
+
+    return {
+      messageType: "order",
+      body: `[Catalog Cart Order] ${summary || "Empty cart"}${note}`,
+      orderPayload: {
+        catalog_id: msg.order.catalog_id,
+        text: msg.order.text?.trim(),
+        product_items: items.map((it) => ({
+          product_retailer_id: String(it.product_retailer_id || "").trim(),
+          quantity: Math.max(1, Number(it.quantity || 1)),
+          item_price: Number(it.item_price || 0),
+          currency: it.currency || "KWD",
+        })),
+      },
+    };
+  }
 
   if (msgType === "text") {
     return {
@@ -286,12 +324,13 @@ export async function POST(request: Request): Promise<NextResponse> {
             }
           }
 
-          // Trigger Gemini AI auto-reply for text, image, audio/voice notes, and interactive button replies
+          // Trigger Gemini AI auto-reply for text, image, audio, interactive, and catalog order messages
           for (const msg of value.messages) {
             const phone = normalizePhone(msg.from);
             if (!phone) continue;
 
-            const { messageType, body } = extractMessageContent(msg);
+            const { messageType, body, orderPayload } =
+              extractMessageContent(msg);
             const customerName = contactsByWaId.get(phone) ?? null;
 
             await handleAutoBotReply({
@@ -302,6 +341,7 @@ export async function POST(request: Request): Promise<NextResponse> {
                 msg.type === "text" ? msg.text?.body?.trim() || "" : body,
               imageId: msg.type === "image" ? msg.image?.id : undefined,
               audioId: msg.type === "audio" ? msg.audio?.id : undefined,
+              orderPayload,
             });
           }
         }
@@ -332,6 +372,5 @@ export async function POST(request: Request): Promise<NextResponse> {
     console.error("[wa-webhook] Processing error:", err);
   }
 
-  // Always return 200 OK so Meta does not flood retries.
   return NextResponse.json({ received: true }, { status: 200 });
 }
