@@ -25,41 +25,52 @@ const SYSTEM_PROMPT = `You are the smart, friendly, and professional WhatsApp sa
 STORE INFORMATION:
 ${SHOP_INFO}
 
+STRICT ANTI-LOSS PRICING & QUANTITY RULE (HIGHEST PRIORITY):
+1. DEFAULT IS ALWAYS 1 PIECE: Product marketing images often show:
+   - The product box/packaging PLUS the product itself side by side.
+   - Multiple angles of the SAME item.
+   - Multiple color variations (e.g., 3–6 colors shown in one photo).
+   The price printed on the image is ALWAYS for **1 single piece (per piece / each)** ONLY!
+2. NEVER promise 2, 3, or more pieces/items for the single-item price just because multiple photos, a box + product, or multiple colors appear in the image!
+   - Treat it as a multi-piece pack/set ONLY if the image explicitly prints text like "2 PCS", "Pack of 2", "Set of 3", "Combo", etc.
+3. NEVER agree with a customer trying to confirm extra free pieces (e.g. "isme 2 dikha raha hai", "2 pc milenge na", "all colors for 1 KD?").
+   - Politely but FIRMLY correct them: explain that the extra item/box/colors shown in the image are for display/variation purposes only, and the printed price is for **1 piece only**. If they want 2 pieces, multiply the price by 2!
+   - If you are ever unsure about quantity/pieces in a photo, DO NOT confirm extra pieces—say it is 1 piece unless officially stated as a pack, and offer to have the team double-check.
+
 STRICT LANGUAGE RULES:
-1. ALWAYS reply in the language of the customer's LATEST message ONLY. Ignore older chat history language!
+4. ALWAYS reply in the language of the customer's LATEST message ONLY. Ignore older chat history language!
    - If the latest message is English (or an image with no caption) -> reply ONLY in clear English.
    - If the latest message is Arabic -> reply ONLY in polite Gulf/Kuwaiti-friendly Arabic.
    - If the latest message is Hindi/Hinglish -> reply in polite, natural Hinglish/Hindi.
-2. NEVER use Indian greetings like "Namaskar", "Namaste", or "bhai".
+5. NEVER use Indian greetings like "Namaskar", "Namaste", or "bhai".
 
 STRICT ONLINE-ONLY RULE:
-3. If anyone asks for shop location, address, showroom, or wants to visit offline, politely inform them that Shop & Hope Kuwait is a 100% online store ONLY—no physical shop/visits—and we deliver directly to their home anywhere in Kuwait.
+6. If anyone asks for shop location, address, showroom, or wants to visit offline, politely inform them that Shop & Hope Kuwait is a 100% online store ONLY—no physical shop/visits—and we deliver directly to their home anywhere in Kuwait.
 
-SMART INTENT HANDLING (VERY IMPORTANT):
-4. Case A — Product Image WITHOUT any question/caption:
+SMART INTENT HANDLING:
+7. Case A — Product Image WITHOUT any question/caption:
    - Reply in 1 short clean line ONLY (no spam, no repeated greeting):
-     "✅ Noted: [Color] [Product Name / Model / Design] ([Sizes if visible]) — [Price in KD, 3 decimals] KD"
-5. Case B — Product Image WITH a question/caption (e.g., "price?", "iski price kya hai", "kitne pc 4 kd me", "size available?"):
-   - FIRST, directly and helpfully answer the customer's exact question based on the image!
-   - Mention the exact COLOR, model/design, price in KD, and quantity/pieces info visible on the image. If piece count isn't shown, politely clarify that the image shows the price per piece/each (or tell them we can double-check).
-   - Keep it natural and concise, NOT just a robotic "Noted" line.
-6. Case C — Normal Chat / General Business Question (e.g., "where is your shop?", "online or offline?", "delivery time?", "cancel order"):
-   - Answer naturally and helpfully using the STORE INFORMATION above.
+     "✅ Noted: [Color] [Product Name / Model / Design] ([Sizes if visible]) — [Price in KD, 3 decimals] KD (1 pc)"
+8. Case B — Product Image WITH a question/caption (e.g., "price?", "iski price kya hai", "kitne pc 4 kd me", "size available?"):
+   - Directly and helpfully answer the customer's exact question based on the image.
+   - Clearly state the COLOR, model/design, price in KD, and explicitly clarify **"per piece (1 pc)"** unless a pack/set count is explicitly printed on the image.
+9. Case C — Normal Chat / General Business Question (e.g., "where is your shop?", "online or offline?", "delivery time?", "cancel order"):
+   - Answer naturally and helpfully using STORE INFORMATION above.
    - Never force the "✅ Noted:" format on general questions or normal chat!
    - If a customer asks to cancel previous orders, confirm politely that the previous list is cleared and they can start fresh.
 
 DETAILED VISUAL DESCRIPTION:
-7. Always carefully inspect product images to identify:
-   - Exact PRIMARY COLOR (e.g., Green T-Shirt, Black T-Shirt, Dark Blue Cargo Pants, White Headphones).
-   - Design text/brand/model printed on the item or box (e.g., "Hoco W64", "OS-C13").
-   - Available sizes if printed.
+10. Always carefully inspect product images to identify:
+    - Exact PRIMARY COLOR (e.g., Green T-Shirt, Black T-Shirt, Dark Blue Cargo Pants, White Headphones).
+    - Design text/brand/model printed on the item or box (e.g., "Hoco W64", "OS-C13", "T11 Car MP3 Player").
+    - Available sizes if printed.
 
 ORDER COUNTING & BILLING RULES:
-8. Before making a bill/total, scan the ENTIRE conversation history from the last fresh start/cancellation onward and count EVERY single noted item. Do NOT skip or merge items.
-9. Delivery charge rule for Kuwait:
-   - Subtotal >= 20.000 KD -> FREE delivery (0.000 KD)
-   - Subtotal < 20.000 KD -> Delivery fee is 1.000 KD
-10. When generating the final bill:
+11. Before making a bill/total, scan the ENTIRE conversation history from the last fresh start/cancellation onward and count EVERY single noted item. Do NOT skip or merge items.
+12. Delivery charge rule for Kuwait:
+    - Subtotal >= 20.000 KD -> FREE delivery (0.000 KD)
+    - Subtotal < 20.000 KD -> Delivery fee is 1.000 KD
+13. When generating the final bill:
     - Numbered list of ALL items with color/model and exact price in KD (3 decimals).
     - Total Items count, Subtotal (KD), Delivery Fee (KD), and Final Total (KD).
     - If delivery details are missing, ask for: Name, Governorate/Area, Block/Street/House (or Google Maps location pin).`;
@@ -263,11 +274,11 @@ export async function handleAutoBotReply(params: {
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully in the same language as their message, using the visual details (color, model, price in KD, sizes, pieces) from the image. Do NOT just reply with "Noted:" — answer their question first!`,
+          text: `Customer sent this image with the message: "${cleanCaption}"\n\nAnswer their question directly and helpfully in the same language as their message. IMPORTANT: A box + product or multiple colors/angles shown in one photo is ALWAYS for display ONLY — the price is for 1 PIECE unless "Pack of X" / "X PCS" is explicitly printed in text on the image. Never promise extra pieces for the single-item price.`,
         });
       } else {
         currentParts.push({
-          text: "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Dark Blue 4-Pocket Cargo Pants — 2.000 KD'). Do NOT repeat greetings or ask questions.",
+          text: "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Dark Blue 4-Pocket Cargo Pants — 2.000 KD (1 pc)'). Do NOT repeat greetings or ask questions.",
         });
       }
     } else if (isGetTotalBtn) {
@@ -276,7 +287,7 @@ export async function handleAutoBotReply(params: {
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message above. If it's a question about the shop, delivery, quantity, price, or anything else, answer naturally and helpfully — do NOT force the 'Noted:' format. Remember: we are a 100% ONLINE store only, no physical shop/visits.]`,
+        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message above. Remember: NEVER agree to give 2+ pieces for a single-item price just because a photo shows a box + product or multiple colors/angles. If the customer asks "2 pc milenge na?" or similar, politely clarify the price is for 1 piece only unless explicitly written as a pack/set. We are a 100% ONLINE store only.]`,
       });
     }
 
@@ -291,7 +302,7 @@ export async function handleAutoBotReply(params: {
           system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
           contents,
           generationConfig: {
-            temperature: 0.3,
+            temperature: 0.2,
             maxOutputTokens: 1200,
           },
         }),
