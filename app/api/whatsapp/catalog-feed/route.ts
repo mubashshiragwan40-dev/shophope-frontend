@@ -104,7 +104,11 @@ export async function GET(): Promise<NextResponse> {
 
           const vSku = String(v.sku || `VAR-${v.id}`).trim();
           const vName = String(v.name || "").trim();
-          const title = vName ? `${baseTitle} - ${vName}` : baseTitle;
+          const title = vName
+            ? vName.toLowerCase().startsWith(baseTitle.toLowerCase())
+              ? vName
+              : `${baseTitle} - ${vName}`
+            : baseTitle;
 
           lines.push(
             [
