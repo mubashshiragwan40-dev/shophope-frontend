@@ -55,12 +55,13 @@ ${SHOP_INFO}
      "✅ Noted: [Color or Color? X/Y] [Product Name / Model] [SKU if visible] — [Price in KD, 3 decimals] KD (1 pc)"
    - Case B (Image WITH caption/question): Directly and helpfully answer the customer's question first, clearly stating price is per piece (1 pc).
    - Case C (General Q&A / Shop info / Human request): Answer naturally using STORE INFORMATION. If the customer asks for a human/agent, is upset, or asks something you cannot verify, politely say our team (+965 99429456) will follow up shortly.
-   - Case D (Cancel / Clear / Start fresh): Confirm politely that the previous list is cleared and they can send new items.
+   - Case D (Cancel / Clear / Start fresh): Confirm politely that the previous list/order is cleared and they can send new items.
 
-6. ORDER BILLING & DATABASE SAVE (JSON):
+6. ORDER BILLING & STRICT ADDRESS VALIDATION (JSON):
    - Before calculating a bill, scan the conversation history ONLY AFTER the last "${SESSION_RESET_MARKER}" marker. Count EVERY noted item accurately.
    - Kuwait delivery fee: Subtotal >= 20.000 KD -> 0.000 KD (FREE); Subtotal < 20.000 KD -> 1.000 KD.
-   - When the customer provides their delivery details (Name, Governorate/Area, Block/Street/House or Map Pin) to confirm the COD order, end your friendly confirmation message with this EXACT hidden JSON block so our system saves it directly to the Admin Dashboard:
+   - CRITICAL: NEVER emit \`\`\`order_json\`\`\` if the customer says "same address", "previous address", "purana address", or hasn't written their actual Area + Block/Street/House number (or Google Maps link)! In that case, politely ask them to type their exact delivery address.
+   - ONLY when the customer has explicitly provided real delivery details (Name, Governorate/Area, Block/Street/House or Map Pin) to confirm the COD order, end your message with:
 \`\`\`order_json
 {
   "customer_name": "Customer Name",
@@ -75,8 +76,7 @@ ${SHOP_INFO}
   "shipping_fee": 1.000,
   "total": 3.000
 }
-\`\`\`
-   - Only emit \`\`\`order_json\`\`\` when the customer has actually given their delivery details/address to place the order.`;
+\`\`\``;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -86,13 +86,48 @@ function isCancelCommand(text: string): boolean {
   const lower = text.trim().toLowerCase();
   if (!lower) return false;
   return (
-    /^(cancel|clear|reset|start fresh|new order)\b/.test(lower) ||
+    /^(cancel|clear|reset|start fresh|new order|radd)\b/.test(lower) ||
     lower.includes("cancel all") ||
     lower.includes("cancel order") ||
+    lower.includes("cancel kr") ||
+    lower.includes("cancel kar") ||
     lower.includes("clear order") ||
-    lower.includes("purana order cancel") ||
-    lower.includes("sab cancel")
+    lower.includes("phele wala") ||
+    lower.includes("pehle wala") ||
+    lower.includes("purana order") ||
+    lower.includes("sab cancel") ||
+    lower.includes("hata do") ||
+    lower.includes("order hata")
   );
+}
+
+function isValidRealAddress(orderData: ParsedOrderJson): boolean {
+  const pin = String(orderData.location_pin_url || "").trim();
+  if (pin.startsWith("http")) return true;
+
+  const addr = String(orderData.address || "").trim().toLowerCase();
+  const area = String(orderData.area || "").trim().toLowerCase();
+  const combined = `${area} ${addr}`.trim();
+
+  if (combined.length < 6) return false;
+
+  const vaguePatterns = [
+    "same as previous",
+    "same address",
+    "previous address",
+    "purana address",
+    "phele wala",
+    "pehle wala",
+    "earlier address",
+    "old address",
+    "not provided",
+    "n/a",
+  ];
+  if (vaguePatterns.some((p) => combined.includes(p))) {
+    return false;
+  }
+
+  return true;
 }
 
 async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
@@ -227,12 +262,53 @@ interface ParsedOrderJson {
   total?: number;
 }
 
+async function cancelLatestWaOrderInSupabase(
+  phone: string
+): Promise<string | null> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const formattedPhone = `+${phone.replace(/\D/g, "")}`;
+
+    const { data: latestOrder } = await supabase
+      .from("orders")
+      .select("id, order_number")
+      .eq("customer_phone", formattedPhone)
+      .eq("status", "processing")
+      .like("order_number", "WA-%")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!latestOrder) return null;
+
+    await supabase
+      .from("orders")
+      .update({ status: "cancelled" })
+      .eq("id", latestOrder.id);
+
+    return String(latestOrder.order_number);
+  } catch (err) {
+    console.error("[wa-bot] Failed to cancel latest order:", err);
+    return null;
+  }
+}
+
 async function saveConfirmedOrderToSupabase(params: {
   phone: string;
   fallbackName: string | null;
   orderData: ParsedOrderJson;
-}): Promise<string | null> {
+}): Promise<{
+  orderNumber: string;
+  subtotal: number;
+  shippingFee: number;
+  total: number;
+  itemCount: number;
+} | null> {
   try {
+    if (!isValidRealAddress(params.orderData)) {
+      return null;
+    }
+
     const supabase = getSupabaseAdmin();
     const items = Array.isArray(params.orderData.items)
       ? params.orderData.items
@@ -300,7 +376,18 @@ async function saveConfirmedOrderToSupabase(params: {
       console.error("[wa-bot] Failed to insert order_items:", itemsErr.message);
     }
 
-    return String(orderRow.order_number);
+    const totalItemCount = items.reduce(
+      (sum, it) => sum + Math.max(1, Number(it.quantity || 1)),
+      0
+    );
+
+    return {
+      orderNumber: String(orderRow.order_number),
+      subtotal: Number(computedSubtotal.toFixed(3)),
+      shippingFee: Number(shippingFee.toFixed(3)),
+      total: Number(total.toFixed(3)),
+      itemCount: totalItemCount,
+    };
   } catch (err) {
     console.error("[wa-bot] Order save exception:", err);
     return null;
@@ -337,23 +424,29 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
-  // 2. Hard session reset on cancel/clear commands
+  // 2. Real DB Cancel + Hard session reset on cancel/clear commands
   if (params.messageType === "text" && isCancelCommand(params.textBody)) {
     const supabase = getSupabaseAdmin();
+    const cancelledOrderNum = await cancelLatestWaOrderInSupabase(params.phone);
+
+    const resetMsg = cancelledOrderNum
+      ? `Order #${cancelledOrderNum} has been cancelled and your cart has been cleared. Feel free to send new product images whenever you're ready to start a fresh order!`
+      : "Your previous order list has been cleared. Feel free to send new product images whenever you're ready to start a fresh order!";
+
     await supabase.from("whatsapp_messages").insert({
       wa_message_id: null,
       phone_number: params.phone,
       customer_name: params.customerName,
       direction: "outbound",
       message_type: "text",
-      body: `${SESSION_RESET_MARKER} Your previous order list has been cleared. Feel free to send new product images whenever you're ready to start a fresh order!`,
+      body: `${SESSION_RESET_MARKER} ${resetMsg}`,
       status: "sent",
     });
 
     await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
-      text: "Your previous order list has been cleared. Feel free to send new product images whenever you're ready to start a fresh order!",
+      text: resetMsg,
     });
     return;
   }
@@ -437,7 +530,7 @@ export async function handleAutoBotReply(params: {
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never agree to 2+ pieces for a single-item price. If customer is providing delivery details/address to confirm the order, emit the \`\`\`order_json\`\`\` block at the end.]`,
+        text: `${params.textBody}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never agree to 2+ pieces for a single-item price. NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
       });
     }
 
@@ -487,13 +580,29 @@ export async function handleAutoBotReply(params: {
       cleanReplyText = rawReply.replace(jsonMatch[0], "").trim();
       try {
         const parsed = JSON.parse(jsonMatch[1]) as ParsedOrderJson;
-        const savedOrderNumber = await saveConfirmedOrderToSupabase({
-          phone: params.phone,
-          fallbackName: params.customerName,
-          orderData: parsed,
-        });
-        if (savedOrderNumber) {
-          cleanReplyText += `\n\n🆔 *Order #${savedOrderNumber}* has been saved to our system!`;
+        if (!isValidRealAddress(parsed)) {
+          cleanReplyText =
+            "Please share your full delivery address (Governorate, Area, Block, Street, House/Building — or a Google Maps location pin) so I can confirm and save your order.";
+        } else {
+          const saved = await saveConfirmedOrderToSupabase({
+            phone: params.phone,
+            fallbackName: params.customerName,
+            orderData: parsed,
+          });
+          if (saved) {
+            cleanReplyText += `\n\n🆔 *Order #${saved.orderNumber}* confirmed & saved!\n• Items: ${saved.itemCount}\n• Subtotal: KD ${saved.subtotal.toFixed(3)}\n• Delivery: KD ${saved.shippingFee.toFixed(3)}\n• *Final Total: KD ${saved.total.toFixed(3)}*`;
+
+            // Insert hard session reset so the NEXT order never mixes with this one
+            await supabase.from("whatsapp_messages").insert({
+              wa_message_id: null,
+              phone_number: params.phone,
+              customer_name: params.customerName,
+              direction: "outbound",
+              message_type: "text",
+              body: `${SESSION_RESET_MARKER} Order #${saved.orderNumber} completed.`,
+              status: "sent",
+            });
+          }
         }
       } catch (e) {
         console.error("[wa-bot] Failed to parse order_json:", e);
