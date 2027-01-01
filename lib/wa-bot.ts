@@ -643,6 +643,7 @@ export async function handleAutoBotReply(params: {
   imageId?: string;
   audioId?: string;
   orderPayload?: WaOrderPayload;
+  replyToWaMessageId?: string;
 }): Promise<void> {
   if (!GEMINI_API_KEY && params.messageType !== "order") return;
   if (
@@ -803,6 +804,23 @@ export async function handleAutoBotReply(params: {
       params.textBody.includes("Get Total / Order") ||
       params.textBody.includes("BTN_GET_TOTAL");
 
+    let quotedContext = "";
+    if (params.replyToWaMessageId) {
+      const { data: quotedMsg } = await supabase
+        .from("whatsapp_messages")
+        .select("direction, body")
+        .eq("wa_message_id", params.replyToWaMessageId)
+        .maybeSingle();
+
+      if (quotedMsg?.body) {
+        const who =
+          quotedMsg.direction === "outbound"
+            ? "your previous message/product photo"
+            : "an earlier customer message";
+        quotedContext = `\n\n[QUOTED_REPLY_CONTEXT: Customer is directly replying to ${who}: "${String(quotedMsg.body).trim()}"]`;
+      }
+    }
+
     let inventoryContext = "";
     const lookupQuery = hasCaptionQuestion ? cleanCaption : params.textBody;
     if (!isAudio && !isGetTotalBtn && lookupQuery.length >= 3) {
@@ -835,7 +853,7 @@ export async function handleAutoBotReply(params: {
         inline_data: { mime_type: cleanMime, data: media.base64 },
       });
       currentParts.push({
-        text: "Listen to this customer voice message carefully and reply directly in the exact language they spoke (English, Arabic, or Hinglish/Hindi). Follow all Shop & Hope Kuwait rules (online-only, 1 pc pricing, free delivery >= 20 KD else 1 KD, never guess prices). NEVER emit order_json unless the customer explicitly provided a real Area + Block/Street/House or Google Maps pin.",
+        text: `Listen to this customer voice message carefully and reply directly in the exact language they spoke (English, Arabic, or Hinglish/Hindi).${quotedContext} Follow all Shop & Hope Kuwait rules (online-only, 1 pc pricing, free delivery >= 20 KD else 1 KD, never guess prices). NEVER emit order_json unless the customer explicitly provided a real Area + Block/Street/House or Google Maps pin.`,
       });
     } else if (isImage && params.imageId) {
       const media = await downloadMetaMediaAsBase64(params.imageId);
@@ -847,11 +865,11 @@ export async function handleAutoBotReply(params: {
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer sent this image with the message: "${cleanCaption}"${inventoryContext}\n\nAnswer directly in the same language as their message. IMPORTANT: NEVER guess a price if no KD price tag is visible and it is not in [INVENTORY_LOOKUP]. In that case ask them to wait 2 minutes for our team to verify. Price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed.`,
+          text: `Customer sent this image with the message: "${cleanCaption}"${quotedContext}${inventoryContext}\n\nAnswer directly in the same language as their message. IMPORTANT: NEVER guess a price if no KD price tag is visible and it is not in [INVENTORY_LOOKUP]. In that case ask them to wait 2 minutes for our team to verify. Price is ALWAYS for 1 PIECE unless explicit text like "Pack of X" / "X PCS" is printed.`,
         });
       } else {
         currentParts.push({
-          text: `If a clear price tag (in KD) is printed on this image (or matched in [INVENTORY_LOOKUP]), reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. If NO price is printed and no inventory match exists, do NOT guess—politely reply that our team will check and confirm in 2 minutes.${inventoryContext}`,
+          text: `If a clear price tag (in KD) is printed on this image (or matched in [INVENTORY_LOOKUP]), reply in 1 short line only: '✅ Noted: [Color] [Product Name / Model] [SKU] — [Price] KD (1 pc)'. If NO price is printed and no inventory match exists, do NOT guess—politely reply that our team will check and confirm in 2 minutes.${quotedContext}${inventoryContext}`,
         });
       }
     } else if (isGetTotalBtn) {
@@ -860,7 +878,7 @@ export async function handleAutoBotReply(params: {
       });
     } else {
       currentParts.push({
-        text: `${params.textBody}${inventoryContext}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. Never invent prices/stock not in [INVENTORY_LOOKUP]. If the customer asks for images/photos/pics, emit [[SEND_IMAGE:SKU]] tags for the relevant SKUs (max 5). NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
+        text: `${params.textBody}${quotedContext}${inventoryContext}\n\n[Instruction: Reply strictly in the same language as this latest message ONLY. Never mix languages. If [QUOTED_REPLY_CONTEXT] is present, resolve references like "ye wali" / "this one" / "isko" / "1 pc" directly to that quoted product SKU & price! Never invent prices/stock not in [INVENTORY_LOOKUP] or [QUOTED_REPLY_CONTEXT]. If the customer asks for images/photos/pics, emit [[SEND_IMAGE:SKU]] tags for the relevant SKUs (max 5). NEVER emit order_json unless the customer explicitly provided their real Area + Block/Street/House or Google Maps pin in this session!]`,
       });
     }
 
