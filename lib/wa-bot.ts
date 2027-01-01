@@ -23,14 +23,13 @@ PROFESSIONAL REPLY STYLE (NO SPAM):
 4. When the customer sends a product image:
    - Keep the reply VERY SHORT (just 1 clean line) so bulk orders don't clutter the chat.
    - Format: "✅ Noted: [Color] [Product Name / Design Text / Model] ([Sizes if visible]) — [Price in KD, 3 decimals] KD"
-   - Do NOT ask "Would you like to add anything else?" on every single image. Just note the item cleanly.
+   - Do NOT ask follow-up questions in text on images—interactive buttons will be attached automatically.
 
 DETAILED VISUAL DESCRIPTION (COLOR & VARIATIONS):
 5. Always carefully inspect the image to identify:
-   - Exact PRIMARY COLOR of the item (e.g., Green T-Shirt, Black T-Shirt, Red T-Shirt, White Headphones, Grey Lunch Bag).
+   - Exact PRIMARY COLOR of the item (e.g., Green T-Shirt, Black T-Shirt, Red T-Shirt, White Headphones, Dark Blue Cargo Pants).
    - Design text/brand/model printed on the item or box (e.g., "STAND OUT", "Hoco W64", "OS-C13").
    - Available sizes if printed on the image.
-   - Never write just "T-Shirt" or "Bag" when multiple items are sent—always include the color and distinguishing text.
 
 ORDER COUNTING & BILLING RULES:
 6. Before making a bill/total, scan the ENTIRE conversation history from start to finish and count EVERY single noted item. Do NOT skip, merge, or forget any item.
@@ -81,12 +80,46 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
   }
 }
 
-async function sendWhatsAppText(params: {
+async function sendWhatsAppMessage(params: {
   to: string;
   customerName: string | null;
   text: string;
+  withOrderButtons?: boolean;
 }): Promise<void> {
   if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return;
+
+  const bodyText = params.text.slice(0, params.withOrderButtons ? 1000 : 4096);
+
+  const payload = params.withOrderButtons
+    ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: params.to,
+        type: "interactive",
+        interactive: {
+          type: "button",
+          body: { text: bodyText },
+          action: {
+            buttons: [
+              {
+                type: "reply",
+                reply: { id: "BTN_GET_TOTAL", title: "Get Total / Order" },
+              },
+              {
+                type: "reply",
+                reply: { id: "BTN_ADD_MORE", title: "Add More Items" },
+              },
+            ],
+          },
+        },
+      }
+    : {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: params.to,
+        type: "text",
+        text: { preview_url: false, body: bodyText },
+      };
 
   const res = await fetch(
     `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
@@ -96,13 +129,7 @@ async function sendWhatsAppText(params: {
         Authorization: `Bearer ${ACCESS_TOKEN}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "text",
-        text: { preview_url: false, body: params.text.slice(0, 4096) },
-      }),
+      body: JSON.stringify(payload),
       cache: "no-store",
     }
   );
@@ -118,7 +145,7 @@ async function sendWhatsAppText(params: {
     phone_number: params.to,
     customer_name: params.customerName,
     direction: "outbound",
-    message_type: "text",
+    message_type: params.withOrderButtons ? "interactive" : "text",
     body: params.text,
     status: res.ok ? "sent" : "failed",
   });
@@ -132,7 +159,27 @@ export async function handleAutoBotReply(params: {
   imageId?: string;
 }): Promise<void> {
   if (!GEMINI_API_KEY) return;
-  if (params.messageType !== "text" && params.messageType !== "image") return;
+  if (
+    params.messageType !== "text" &&
+    params.messageType !== "image" &&
+    params.messageType !== "interactive" &&
+    params.messageType !== "button"
+  ) {
+    return;
+  }
+
+  // Handle "Add More Items" button without calling Gemini
+  if (
+    params.textBody.includes("Add More Items") ||
+    params.textBody.includes("BTN_ADD_MORE")
+  ) {
+    await sendWhatsAppMessage({
+      to: params.phone,
+      customerName: params.customerName,
+      text: "Sure! Please send the next product images whenever you're ready.",
+    });
+    return;
+  }
 
   try {
     const supabase = getSupabaseAdmin();
@@ -166,7 +213,12 @@ export async function handleAutoBotReply(params: {
       { text: string } | { inline_data: { mime_type: string; data: string } }
     > = [];
 
-    if (params.messageType === "image" && params.imageId) {
+    const isImage = params.messageType === "image" && Boolean(params.imageId);
+    const isGetTotalBtn =
+      params.textBody.includes("Get Total / Order") ||
+      params.textBody.includes("BTN_GET_TOTAL");
+
+    if (isImage && params.imageId) {
       const media = await downloadMetaMediaAsBase64(params.imageId);
       if (media) {
         currentParts.push({
@@ -179,7 +231,11 @@ export async function handleAutoBotReply(params: {
       currentParts.push({
         text:
           params.textBody ||
-          "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Green T-Shirt (\"ISLAND Life\") — 1.000 KD'). Do NOT repeat greetings or ask follow-up questions.",
+          "Identify the exact COLOR, product type, design text/model, sizes (if visible), and price in KD from this image. Reply in 1 short line only (e.g. '✅ Noted: Dark Blue 4-Pocket Cargo Pants — 2.000 KD'). Do NOT repeat greetings or ask questions.",
+      });
+    } else if (isGetTotalBtn) {
+      currentParts.push({
+        text: "The customer clicked 'Get Total / Order'. Scan the entire conversation history, list EVERY noted item with its color/model and exact price in KD, calculate Total Items count, Subtotal, Delivery Fee (0.000 KD if >= 20 KD, else 1.000 KD), and Final Total. Then ask for their Name, Governorate/Area, and Block/Street/House (or Google Maps pin) to confirm the COD order.",
       });
     } else {
       currentParts.push({
@@ -226,10 +282,11 @@ export async function handleAutoBotReply(params: {
 
     if (!replyText) return;
 
-    await sendWhatsAppText({
+    await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
       text: replyText,
+      withOrderButtons: isImage,
     });
   } catch (err) {
     console.error("[wa-bot] Auto-reply failed:", err);
