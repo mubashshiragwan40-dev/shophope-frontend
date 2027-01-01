@@ -5,6 +5,27 @@ import { cleanPlainText } from "@/lib/order-email";
 
 const COOKIE_NAME = "shophope_admin_session";
 
+interface VariationAttributeInput {
+  name?: string;
+  option?: string;
+  value?: string;
+}
+
+interface VariationPayloadInput {
+  id?: number;
+  name?: string;
+  sku?: string;
+  color?: string | null;
+  size?: string | null;
+  regular_price?: number | string | null;
+  sale_price?: number | string | null;
+  stock_qty?: number | string | null;
+  image_url?: string | null;
+  in_stock?: boolean;
+  published?: boolean;
+  attributes?: VariationAttributeInput[];
+}
+
 function isAuthorized(request: Request): boolean {
   const secret = process.env.ADMIN_IMPORT_TOKEN;
   if (!secret) return false;
@@ -43,6 +64,153 @@ function toStockQty(val: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+function parseColorSizeFromLabel(
+  rawName: string,
+  parentName?: string
+): { color: string | null; size: string | null } {
+  const cleaned = cleanPlainText(rawName);
+  if (!cleaned) return { color: null, size: null };
+  const pName = cleanPlainText(parentName);
+  const withoutParent =
+    pName && cleaned.toLowerCase().startsWith(pName.toLowerCase())
+      ? cleaned.slice(pName.length).replace(/^[\s\-–—:|]+/, "").trim()
+      : cleaned;
+
+  const parts = withoutParent
+    .split(/\s*(?:\||\/|\s[-–—]\s)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (parts.length >= 2) {
+    return { color: parts[0], size: parts[1] };
+  }
+
+  const knownSizes = new Set([
+    "xxs",
+    "xs",
+    "s",
+    "small",
+    "m",
+    "medium",
+    "l",
+    "large",
+    "xl",
+    "xxl",
+    "2xl",
+    "3xl",
+    "free size",
+    "onesize",
+  ]);
+  const lower = withoutParent.toLowerCase();
+  if (knownSizes.has(lower)) {
+    return { color: null, size: withoutParent };
+  }
+  return { color: withoutParent, size: null };
+}
+
+function buildVariationAttributes(
+  v: VariationPayloadInput,
+  parentName: string
+): {
+  attributes: Array<{ name: string; option: string }>;
+  color: string | null;
+  size: string | null;
+} {
+  const parsed = parseColorSizeFromLabel(v.name || "", parentName);
+  let color =
+    typeof v.color === "string" && v.color.trim()
+      ? cleanPlainText(v.color)
+      : parsed.color;
+  let size =
+    typeof v.size === "string" && v.size.trim()
+      ? cleanPlainText(v.size)
+      : parsed.size;
+
+  const normalized: Array<{ name: string; option: string }> = [];
+  if (Array.isArray(v.attributes)) {
+    for (const attr of v.attributes) {
+      const aName = cleanPlainText(attr?.name || "");
+      const aVal = cleanPlainText(attr?.option || attr?.value || "");
+      if (!aName || !aVal) continue;
+      normalized.push({ name: aName, option: aVal });
+      if (aName.toLowerCase() === "color" && !color) color = aVal;
+      if (aName.toLowerCase() === "size" && !size) size = aVal;
+    }
+  }
+
+  if (color && !normalized.some((a) => a.name.toLowerCase() === "color")) {
+    normalized.push({ name: "Color", option: color });
+  }
+  if (size && !normalized.some((a) => a.name.toLowerCase() === "size")) {
+    normalized.push({ name: "Size", option: size });
+  }
+
+  return { attributes: normalized, color, size };
+}
+
+function buildProductAttributesFromVariations(
+  variations: Array<{ attributes?: unknown; name?: string }>,
+  parentName: string
+): Array<{ id: number; name: string; position: number; visible: boolean; variation: boolean; options: string[] }> {
+  const colorSet = new Set<string>();
+  const sizeSet = new Set<string>();
+
+  for (const v of variations) {
+    const attrs = Array.isArray(v.attributes) ? v.attributes : [];
+    let foundAttr = false;
+    for (const a of attrs) {
+      const obj = a as { name?: string; option?: string; value?: string };
+      const k = String(obj?.name || "").trim().toLowerCase();
+      const val = cleanPlainText(obj?.option || obj?.value || "");
+      if (!val) continue;
+      if (k === "color") {
+        colorSet.add(val);
+        foundAttr = true;
+      } else if (k === "size") {
+        sizeSet.add(val);
+        foundAttr = true;
+      }
+    }
+    if (!foundAttr && v.name) {
+      const parsed = parseColorSizeFromLabel(v.name, parentName);
+      if (parsed.color) colorSet.add(parsed.color);
+      if (parsed.size) sizeSet.add(parsed.size);
+    }
+  }
+
+  const out: Array<{
+    id: number;
+    name: string;
+    position: number;
+    visible: boolean;
+    variation: boolean;
+    options: string[];
+  }> = [];
+
+  if (colorSet.size > 0) {
+    out.push({
+      id: 1,
+      name: "Color",
+      position: 0,
+      visible: true,
+      variation: true,
+      options: Array.from(colorSet),
+    });
+  }
+  if (sizeSet.size > 0) {
+    out.push({
+      id: 2,
+      name: "Size",
+      position: 1,
+      visible: true,
+      variation: true,
+      options: Array.from(sizeSet),
+    });
+  }
+
+  return out;
+}
+
 export async function GET(request: Request): Promise<NextResponse> {
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -59,7 +227,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (error) throw new Error(error.message);
 
     const ids = (products || []).map((p: { id: number }) => p.id);
-    const varsByProd = new Map<number, unknown[]>();
+    const varsByProd = new Map<number, Array<Record<string, unknown>>>();
     if (ids.length > 0) {
       const { data: variations } = await supabase
         .from("product_variations")
@@ -68,20 +236,42 @@ export async function GET(request: Request): Promise<NextResponse> {
         .order("id", { ascending: true });
 
       for (const v of variations || []) {
-        const pid = Number((v as { product_id: number }).product_id);
+        const row = v as Record<string, unknown>;
+        const pid = Number(row.product_id);
         const arr = varsByProd.get(pid) || [];
-        arr.push(v);
+        arr.push(row);
         varsByProd.set(pid, arr);
       }
     }
 
-    const merged = (products || []).map((p: Record<string, unknown>) => ({
-      ...p,
-      name: cleanPlainText(String(p.name || "")),
-      description: cleanPlainText(String(p.description || "")),
-      short_description: cleanPlainText(String(p.short_description || "")),
-      variations: varsByProd.get(Number(p.id)) || [],
-    }));
+    const merged = (products || []).map((p: Record<string, unknown>) => {
+      const parentName = cleanPlainText(String(p.name || ""));
+      const rawVars = varsByProd.get(Number(p.id)) || [];
+      const enrichedVars = rawVars.map((v) => {
+        const built = buildVariationAttributes(
+          {
+            name: String(v.name || ""),
+            attributes: Array.isArray(v.attributes)
+              ? (v.attributes as VariationAttributeInput[])
+              : [],
+          },
+          parentName
+        );
+        return {
+          ...v,
+          color: built.color,
+          size: built.size,
+        };
+      });
+
+      return {
+        ...p,
+        name: parentName,
+        description: cleanPlainText(String(p.description || "")),
+        short_description: cleanPlainText(String(p.short_description || "")),
+        variations: enrichedVars,
+      };
+    });
 
     return NextResponse.json({ products: merged });
   } catch (err: unknown) {
@@ -113,16 +303,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       tags?: string[];
       upsell_ids?: number[];
       cross_sell_ids?: number[];
-      variations?: Array<{
-        name: string;
-        sku?: string;
-        regular_price?: number | string | null;
-        sale_price?: number | string | null;
-        stock_qty?: number | string | null;
-        image_url?: string | null;
-        in_stock?: boolean;
-        published?: boolean;
-      }>;
+      variations?: VariationPayloadInput[];
     };
 
     if (!body.name?.trim()) {
@@ -138,6 +319,32 @@ export async function POST(request: Request): Promise<NextResponse> {
     const hasVars = (body.variations?.length || 0) > 0;
     const pType = hasVars ? "variable" : body.product_type || "simple";
     const parsedStock = toStockQty(body.stock_qty);
+
+    const builtVarRows = hasVars && body.variations
+      ? body.variations.map((v, idx) => {
+          const vStock = toStockQty(v.stock_qty);
+          const attrInfo = buildVariationAttributes(v, cleanName);
+          const label =
+            cleanPlainText(v.name || "") ||
+            [attrInfo.color, attrInfo.size].filter(Boolean).join(" - ") ||
+            `${cleanName} - Var ${idx + 1}`;
+          return {
+            sku: v.sku?.trim() || `${sku}-V${idx + 1}-${Math.floor(10 + Math.random() * 89)}`,
+            name: label,
+            published: v.published ?? true,
+            in_stock: vStock === 0 ? false : (v.in_stock ?? true),
+            stock_qty: vStock,
+            regular_price: toPrice(v.regular_price) ?? toPrice(body.regular_price),
+            sale_price: toPrice(v.sale_price) ?? toPrice(body.sale_price),
+            image_url: v.image_url?.trim() || gallery[0] || null,
+            attributes: attrInfo.attributes,
+          };
+        })
+      : [];
+
+    const productAttributes = hasVars
+      ? buildProductAttributesFromVariations(builtVarRows, cleanName)
+      : [];
 
     const supabase = getSupabaseAdmin();
     const { data: created, error } = await supabase
@@ -157,6 +364,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         short_description: body.short_description ? cleanPlainText(body.short_description) : null,
         description: body.description ? cleanPlainText(body.description) : null,
         tags: body.tags || [],
+        attributes: productAttributes,
         meta: {
           upsell_ids: body.upsell_ids || [],
           cross_sell_ids: body.cross_sell_ids || [],
@@ -170,23 +378,11 @@ export async function POST(request: Request): Promise<NextResponse> {
       throw new Error(error?.message || "Failed to create product.");
     }
 
-    if (hasVars && body.variations) {
-      const varRows = body.variations.map((v, idx) => {
-        const vStock = toStockQty(v.stock_qty);
-        return {
-          product_id: created.id,
-          sku: v.sku?.trim() || `${sku}-V${idx + 1}-${Math.floor(10 + Math.random() * 89)}`,
-          name: cleanPlainText(v.name) || `${cleanName} - Var ${idx + 1}`,
-          published: v.published ?? true,
-          in_stock: vStock === 0 ? false : (v.in_stock ?? true),
-          stock_qty: vStock,
-          regular_price: toPrice(v.regular_price) ?? toPrice(body.regular_price),
-          sale_price: toPrice(v.sale_price) ?? toPrice(body.sale_price),
-          image_url: v.image_url?.trim() || gallery[0] || null,
-          attributes: [],
-        };
-      });
-
+    if (builtVarRows.length > 0) {
+      const varRows = builtVarRows.map((row) => ({
+        ...row,
+        product_id: created.id,
+      }));
       const { error: varErr } = await supabase
         .from("product_variations")
         .upsert(varRows, { onConflict: "sku" });
@@ -229,27 +425,8 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       upsell_ids?: number[];
       cross_sell_ids?: number[];
       deletedVariationIds?: number[];
-      updatedVariations?: Array<{
-        id: number;
-        name: string;
-        sku?: string;
-        regular_price: number | string | null;
-        sale_price: number | string | null;
-        stock_qty: number | string | null;
-        image_url?: string | null;
-        in_stock: boolean;
-        published: boolean;
-      }>;
-      newVariation?: {
-        name: string;
-        sku?: string;
-        regular_price?: number | string | null;
-        sale_price?: number | string | null;
-        stock_qty?: number | string | null;
-        image_url?: string | null;
-        in_stock?: boolean;
-        published?: boolean;
-      };
+      updatedVariations?: VariationPayloadInput[];
+      newVariation?: VariationPayloadInput;
     };
 
     if (!body.id) {
@@ -259,13 +436,18 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     const supabase = getSupabaseAdmin();
     const { data: existing, error: fetchErr } = await supabase
       .from("products")
-      .select("id, meta, primary_image, gallery_images, product_type")
+      .select("id, name, meta, primary_image, gallery_images, product_type")
       .eq("id", body.id)
       .single();
 
     if (fetchErr || !existing) {
       throw new Error(fetchErr?.message || "Product not found.");
     }
+
+    const effectiveParentName =
+      body.name !== undefined
+        ? cleanPlainText(body.name)
+        : cleanPlainText(String(existing.name || ""));
 
     const existingMeta =
       typeof existing.meta === "object" && existing.meta !== null
@@ -279,7 +461,7 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     const patch: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     };
-    if (body.name !== undefined) patch.name = cleanPlainText(body.name);
+    if (body.name !== undefined) patch.name = effectiveParentName;
     if (body.regular_price !== undefined) patch.regular_price = toPrice(body.regular_price);
     if (body.sale_price !== undefined) patch.sale_price = toPrice(body.sale_price);
     if (body.in_stock !== undefined) patch.in_stock = body.in_stock;
@@ -338,18 +520,21 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     if (Array.isArray(body.updatedVariations) && body.updatedVariations.length > 0) {
       touchedVariations = true;
       for (const v of body.updatedVariations) {
+        if (!v.id) continue;
         const vStock = toStockQty(v.stock_qty);
+        const attrInfo = buildVariationAttributes(v, effectiveParentName);
         const { error: vUpdErr } = await supabase
           .from("product_variations")
           .update({
-            name: cleanPlainText(v.name),
+            name: cleanPlainText(v.name || ""),
             ...(v.sku ? { sku: v.sku.trim() } : {}),
             regular_price: toPrice(v.regular_price),
             sale_price: toPrice(v.sale_price),
             stock_qty: vStock,
-            in_stock: vStock === 0 ? false : v.in_stock,
-            published: v.published,
+            in_stock: vStock === 0 ? false : (v.in_stock ?? true),
+            published: v.published ?? true,
             image_url: v.image_url?.trim() || null,
+            attributes: attrInfo.attributes,
           })
           .eq("id", v.id);
 
@@ -363,6 +548,7 @@ export async function PATCH(request: Request): Promise<NextResponse> {
       touchedVariations = true;
       patch.product_type = "variable";
       const nvStock = toStockQty(body.newVariation.stock_qty);
+      const attrInfo = buildVariationAttributes(body.newVariation, effectiveParentName);
       const { error: nvErr } = await supabase.from("product_variations").insert({
         product_id: body.id,
         sku:
@@ -375,17 +561,27 @@ export async function PATCH(request: Request): Promise<NextResponse> {
         regular_price: toPrice(body.newVariation.regular_price),
         sale_price: toPrice(body.newVariation.sale_price),
         image_url: body.newVariation.image_url?.trim() || null,
+        attributes: attrInfo.attributes,
       });
       if (nvErr) throw new Error(`New variant insert failed: ${nvErr.message}`);
     }
 
     if (touchedVariations) {
-      const { count: remainingVars } = await supabase
+      const { data: remainingVars } = await supabase
         .from("product_variations")
-        .select("id", { count: "exact", head: true })
+        .select("id, name, attributes")
         .eq("product_id", body.id);
-      if ((remainingVars ?? 0) === 0) {
+
+      const list = remainingVars || [];
+      if (list.length === 0) {
         patch.product_type = "simple";
+        patch.attributes = [];
+      } else {
+        patch.product_type = "variable";
+        patch.attributes = buildProductAttributesFromVariations(
+          list as Array<{ attributes?: unknown; name?: string }>,
+          effectiveParentName
+        );
       }
     }
 

@@ -2,6 +2,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { handleAutoBotReply } from "@/lib/wa-bot";
 
 interface WaContact {
   wa_id?: string;
@@ -80,7 +81,10 @@ function toIsoTimestamp(rawSeconds: string | undefined): string {
   return new Date(num * 1000).toISOString();
 }
 
-function verifySignature(rawBody: string, signatureHeader: string | null): boolean {
+function verifySignature(
+  rawBody: string,
+  signatureHeader: string | null
+): boolean {
   const appSecret = process.env.META_WA_APP_SECRET?.trim();
   // Allow local/initial testing only if META_WA_APP_SECRET is not configured yet.
   if (!appSecret) return true;
@@ -166,7 +170,12 @@ export async function GET(request: Request): Promise<NextResponse> {
 
   const expectedToken = process.env.META_WA_WEBHOOK_VERIFY_TOKEN?.trim();
 
-  if (mode === "subscribe" && expectedToken && verifyToken === expectedToken && challenge) {
+  if (
+    mode === "subscribe" &&
+    expectedToken &&
+    verifyToken === expectedToken &&
+    challenge
+  ) {
     return new NextResponse(challenge, {
       status: 200,
       headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -196,7 +205,10 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ received: true }, { status: 200 });
   }
 
-  if (payload?.object !== "whatsapp_business_account" || !Array.isArray(payload.entry)) {
+  if (
+    payload?.object !== "whatsapp_business_account" ||
+    !Array.isArray(payload.entry)
+  ) {
     return NextResponse.json({ received: true }, { status: 200 });
   }
 
@@ -254,7 +266,10 @@ export async function POST(request: Request): Promise<NextResponse> {
                   ignoreDuplicates: true,
                 });
               if (error) {
-                console.error("[wa-webhook] Inbound upsert error:", error.message);
+                console.error(
+                  "[wa-webhook] Inbound upsert error:",
+                  error.message
+                );
               }
             }
 
@@ -263,9 +278,30 @@ export async function POST(request: Request): Promise<NextResponse> {
                 .from("whatsapp_messages")
                 .insert(withoutWaId);
               if (error) {
-                console.error("[wa-webhook] Inbound insert error:", error.message);
+                console.error(
+                  "[wa-webhook] Inbound insert error:",
+                  error.message
+                );
               }
             }
+          }
+
+          // Trigger Gemini Vision AI auto-reply for text and image messages
+          for (const msg of value.messages) {
+            const phone = normalizePhone(msg.from);
+            if (!phone) continue;
+
+            const { messageType, body } = extractMessageContent(msg);
+            const customerName = contactsByWaId.get(phone) ?? null;
+
+            await handleAutoBotReply({
+              phone,
+              customerName,
+              messageType,
+              textBody:
+                msg.type === "text" ? msg.text?.body?.trim() || "" : body,
+              imageId: msg.type === "image" ? msg.image?.id : undefined,
+            });
           }
         }
 
@@ -282,7 +318,10 @@ export async function POST(request: Request): Promise<NextResponse> {
               .eq("wa_message_id", waMessageId);
 
             if (error) {
-              console.error("[wa-webhook] Status update error:", error.message);
+              console.error(
+                "[wa-webhook] Status update error:",
+                error.message
+              );
             }
           }
         }
