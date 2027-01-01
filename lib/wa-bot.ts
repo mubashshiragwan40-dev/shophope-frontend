@@ -138,8 +138,8 @@ async function sendWhatsAppMessage(params: {
   customerName: string | null;
   text: string;
   withOrderButtons?: boolean;
-}): Promise<void> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return;
+}): Promise<number | null> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return null;
 
   const bodyText = params.text.slice(0, params.withOrderButtons ? 1000 : 4096);
 
@@ -193,15 +193,21 @@ async function sendWhatsAppMessage(params: {
   const waMessageId = data.messages?.[0]?.id?.trim() || null;
 
   const supabase = getSupabaseAdmin();
-  await supabase.from("whatsapp_messages").insert({
-    wa_message_id: waMessageId,
-    phone_number: params.to,
-    customer_name: params.customerName,
-    direction: "outbound",
-    message_type: params.withOrderButtons ? "interactive" : "text",
-    body: params.text,
-    status: res.ok ? "sent" : "failed",
-  });
+  const { data: insertedRow } = await supabase
+    .from("whatsapp_messages")
+    .insert({
+      wa_message_id: waMessageId,
+      phone_number: params.to,
+      customer_name: params.customerName,
+      direction: "outbound",
+      message_type: params.withOrderButtons ? "interactive" : "text",
+      body: params.text,
+      status: res.ok ? "sent" : "failed",
+    })
+    .select("id")
+    .single();
+
+  return typeof insertedRow?.id === "number" ? insertedRow.id : null;
 }
 
 interface ParsedOrderJson {
@@ -494,28 +500,29 @@ export async function handleAutoBotReply(params: {
       }
     }
 
-    // 1. Send the reply
-    const sentAt = new Date().toISOString();
-    await sendWhatsAppMessage({
+    // 1. Send the reply and capture its unique DB row ID
+    const sentRowId = await sendWhatsAppMessage({
       to: params.phone,
       customerName: params.customerName,
       text: cleanReplyText,
       withOrderButtons: false,
     });
 
-    // 2. If this was a batch of images WITHOUT caption questions, wait 4s and send buttons ONCE at the end
-    if (isImage && !hasCaptionQuestion) {
-      await sleep(4000);
+    // 2. If this was a batch of images WITHOUT caption questions, wait 5s.
+    // ONLY the message whose DB `id` is STILL the highest (latest) sends the buttons ONCE!
+    if (isImage && !hasCaptionQuestion && sentRowId !== null) {
+      await sleep(5000);
 
-      const { data: newerMessages } = await supabase
+      const { data: latestOutbound } = await supabase
         .from("whatsapp_messages")
         .select("id")
         .eq("phone_number", params.phone)
         .eq("direction", "outbound")
-        .gt("created_at", sentAt)
-        .limit(1);
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle();
 
-      if (!newerMessages || newerMessages.length === 0) {
+      if (latestOutbound && latestOutbound.id === sentRowId) {
         await sendWhatsAppMessage({
           to: params.phone,
           customerName: params.customerName,
