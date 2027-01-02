@@ -255,7 +255,8 @@ ${SHOP_INFO}
 
 2. STRICT INVENTORY & ANTI-HALLUCINATION:
    - NEVER guess or invent product names, SKUs, availability, or prices!
-   - When [INVENTORY_LOOKUP] is EMPTY, reply ONLY: "Sorry, not found in our catalog right now. Please share a photo if you have one." (in the customer's language).
+   - When [INVENTORY_LOOKUP] is EMPTY **for a TEXT-only message**, reply in the customer's language: "Sorry, not found in our catalog right now. Please share a photo if you have one."
+   - **CRITICAL:** If the customer ALREADY sent an **image or video** and no clear KD price tag is visible / not matched in [INVENTORY_LOOKUP], NEVER ask them to share a photo! Reply ONLY: \`[TEAM_HANDOVER]\`
    - Prices are ALWAYS for **1 single piece (1 pc)** unless explicitly printed otherwise (e.g. "2 PCS", "Set of 3").
 
 3. AUTO PRODUCT IMAGE SENDING (NO DUPLICATE TEXT LIST):
@@ -275,6 +276,14 @@ ${SHOP_INFO}
    - When the customer clicks "Get Total / Order", list ONLY items, Subtotal, Delivery, and Total. NEVER paste the Name/Governorate/Area/Block/Street/House template yourself.
    - NEVER emit \`\`\`order_json\`\`\` if ANY of Name, Area, Block, Street, or House/Building is missing (unless a Google Maps URL is given).
    - When ALL required fields ARE provided, write ONLY 1 short line ("Order confirmed!") followed by \`\`\`order_json\`\`\` (the system will attach the official receipt automatically).
+
+6. URGENT DELIVERY, SPECIAL REQUESTS & ESCALATION (HANDOVER):
+   - Standard delivery is 1-2 working days.
+   - If the customer asks for **same-day / urgent delivery** the FIRST time, politely inform them in their language that standard delivery takes 1-2 working days.
+   - **IF the customer insists again**, says **"pucho na"**, **"check with your team"**, **"please do something"**, asks for a **special exception / discount / bulk order / human agent**, or asks **anything you cannot resolve**:
+     Reply ONLY: \`[TEAM_HANDOVER]\`
+   - NEVER repeat the same "not possible" message twice in a row!
+
 \`\`\`order_json
 {
   "customer_name": "Full Name",
@@ -1055,7 +1064,11 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
     });
     if (!fileRes.ok) {
       const errText = await fileRes.text().catch(() => "");
-      console.error("[wa-bot] Meta media file download failed:", fileRes.status, errText);
+      console.error(
+        "[wa-bot] Meta media file download failed:",
+        fileRes.status,
+        errText
+      );
       return null;
     }
 
@@ -1572,7 +1585,11 @@ export async function handleAutoBotReply(params: {
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer message with image: "${cleanCaption}"${quotedContext}${inventoryContext}\n\nIf a clear KD price tag is visible or matched in [INVENTORY_LOOKUP], reply in 1 short line in the same language (Hinglish->Hinglish, English->English, Arabic->Arabic). Otherwise reply ONLY: '[TEAM_HANDOVER]'`,
+          text: `Customer ALREADY sent this image with caption: "${cleanCaption}"${quotedContext}${inventoryContext}
+
+RULES:
+- If a clear KD price tag is visible in the image OR matched in [INVENTORY_LOOKUP], reply in 1 short line in the customer's language.
+- If the customer is asking for **same-day/urgent delivery** ("aaj hi chahiye") OR if no clear price/SKU is visible in the image, reply ONLY: '[TEAM_HANDOVER]' (NEVER say "Please share a photo"!).`,
         });
       } else {
         currentParts.push({
@@ -1631,7 +1648,7 @@ STRICT DECISION RULES:
       });
     } else {
       currentParts.push({
-        text: `${effectiveTextBody}${quotedContext}${inventoryContext}\n\n[Instruction: Brand-short mode (1 line max, NO "bhai"/"ji bhai"). Mirror customer language strictly (Hinglish -> Hinglish, English -> English, Arabic -> Arabic). If sending [[SEND_IMAGE:SKU]] tags, DO NOT repeat a 1-5 text list. If [INVENTORY_LOOKUP] is EMPTY and no [QUOTED_REPLY_CONTEXT], reply briefly that it is not found in catalog. If customer is selecting a quoted product ("ye", "ye wali", "1 pc"), reply ONLY '✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)' without sending images. Never emit order_json without Name, Area, Block, Street, and House/Building (or Google Maps pin)!]`,
+        text: `${effectiveTextBody}${quotedContext}${inventoryContext}\n\n[Instruction: Brand-short mode (1 line max, NO "bhai"/"ji bhai"). Mirror customer language strictly (Hinglish -> Hinglish, English -> English, Arabic -> Arabic). If customer insists on urgent/same-day delivery or a special request they asked before, reply ONLY '[TEAM_HANDOVER]'. If sending [[SEND_IMAGE:SKU]] tags, DO NOT repeat a 1-5 text list. If [INVENTORY_LOOKUP] is EMPTY and no [QUOTED_REPLY_CONTEXT], reply briefly that it is not found in catalog. If customer is selecting a quoted product ("ye", "ye wali", "1 pc"), reply ONLY '✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)' without sending images. Never emit order_json without Name, Area, Block, Street, and House/Building (or Google Maps pin)!]`,
       });
     }
 
