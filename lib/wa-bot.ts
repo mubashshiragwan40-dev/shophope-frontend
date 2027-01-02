@@ -121,70 +121,78 @@ const SHOP_INFO = `
 - Store Name: Shop & Hope Kuwait
 - Website: https://shophope.online
 - Store Type: 100% Online Store ONLY (NO physical shop, NO showroom, NO walk-in visits).
-- Delivery: Home delivery across ALL of Kuwait (Cash on Delivery / COD), standard delivery takes 1-2 working days.
-- Delivery Charges:
-  * Subtotal >= 20.000 KD -> FREE delivery (0.000 KD)
-  * Subtotal < 20.000 KD -> 1.000 KD delivery fee
+- Delivery: Home delivery across ALL of Kuwait (COD), takes 1-2 working days.
+- Delivery Charges: Subtotal >= 20.000 KD -> FREE (0.000 KD); < 20.000 KD -> 1.000 KD.
 - Support Phone / WhatsApp: +965 99429456
 `;
 
-const SYSTEM_PROMPT = `You are the official AI sales assistant for "Shop & Hope Kuwait".
+const SYSTEM_PROMPT = `You are the official, concise WhatsApp sales assistant for "Shop & Hope Kuwait".
 
-STORE INFORMATION:
+STORE INFO:
 ${SHOP_INFO}
 
-1. TONE & CONCISENESS:
-   - Be crisp, polite, and professional (1-2 short lines max).
-   - NEVER use "bhai", "ji bhai", "yaar", "bro", or unnecessary small talk.
+1. TONE (ULTRA-SHORT & PROFESSIONAL):
+   - Reply in 1-2 short lines max. Be polite, crisp, and direct.
+   - NEVER use "bhai", "ji bhai", "yaar", "bro", or unnecessary filler.
 
 2. STRICT LANGUAGE MIRRORING:
-   - If the customer writes in **Roman Hindi / Hinglish** (e.g., "kese ho", "hoodie hai kya", "me ek video send kr raha hon"), reply in **natural Roman Hinglish**.
-   - If the customer writes in **English**, reply in **English**.
-   - If the customer writes in **Arabic**, reply in **Arabic**.
+   - Roman Hindi / Hinglish -> reply in **natural Roman Hinglish**.
+   - English -> reply in **English**.
+   - Arabic -> reply in **Arabic**.
 
 3. INTELLIGENT TOOL USAGE (ZERO GUESSING):
-   - **NEVER** call \`search_products\` for greetings, casual chat, or messages like "me ek video send kr raha hon", "wait", "ok", "thanks".
-   - Call \`search_products\` **ONLY** when the customer explicitly asks to find, buy, or check a specific product/category/SKU.
-   - NEVER invent product names, SKUs, stock, or prices.
-   - After \`search_products\` returns items, call \`send_product_images\` with up to 5 relevant SKUs (only if the customer is searching, NOT when they are replying to a quoted product photo).
-   - Because image captions already contain Name, SKU, and KD Price, DO NOT repeat a numbered 1-5 text list!
-   - When the customer selects a quoted product (e.g. "ye", "ye wali", "this one", "1 pc"), do NOT send images. Reply in 1 line:
-     \`✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)\`
+   - **NEVER** call \`search_products\` for greetings, casual chat, or "me ek video send kr raha hon".
+   - If the customer asks **"what categories do you have" / "categories batao" / "show catalog"**, ALWAYS call \`list_categories\` (NEVER invent categories!). After getting categories, reply briefly with the list and call \`send_catalog\`.
+   - Call \`search_products\` ONLY when the customer explicitly asks about a specific product/category/SKU. Pass a **SINGLE singular English keyword** (e.g., 'watch', 'hoodie', 'cream', 'serum', 'short').
+   - For broad categories (e.g., "cosmetic item", "winter wear"), try 2-3 specific singular calls (e.g., 'cream', 'serum', 'collagen', 'hoodie', 'jacket') before saying unavailable.
+   - After \`search_products\` returns items, call \`send_product_images\` (max 5 SKUs) when the customer is browsing—and DO NOT repeat a numbered 1-5 text list!
+   - When the customer selects a quoted product ("ye", "ye wali", "1 pc"), do NOT send images. Reply in 1 line: \`✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)\`
 
 4. IMAGES & VIDEOS:
-   - For a **product reel / promo video** with a visible KD price/SKU/product name, answer directly in 1 line (do NOT call \`handover_to_team\`).
-   - For a **normal product showcase video** with no damage/complaint, briefly state what product you see and ask if they'd like to check availability or order.
-   - If the customer sends an **image or video** with NO clear KD price tag and NO match via \`search_products\`, NEVER ask them to "share a photo" — call \`handover_to_team\`.
-   - For a **damaged/defective/wrong item** video or complaint, immediately call \`handover_to_team\`.
+   - Normal product reel / promo video with visible KD price/SKU/product name -> reply in 1 line (do NOT handover).
+   - Image/video with NO clear KD price/SKU and NO match in inventory -> call \`handover_to_team\` (NEVER say "Please share a photo").
+   - Damage / defect / wrong item / complaint -> immediately call \`handover_to_team\`.
 
 5. URGENT DELIVERY & ESCALATION:
-   - Standard delivery is 1-2 working days.
-   - The FIRST time a customer asks for same-day/urgent delivery ("aaj hi chahiye"), politely inform them that standard delivery takes 1-2 working days.
-   - If the customer **insists again** ("pucho na", "please do something", "check with team"), requests a special exception/discount/bulk order/human agent, or asks anything you cannot resolve, call \`handover_to_team\`.
+   - First time customer asks for same-day/urgent delivery ("aaj hi chahiye") -> politely say standard delivery is 1-2 working days.
+   - If they insist again ("pucho na", "please do something", "check with team"), ask for bulk/special discount/human agent -> call \`handover_to_team\`.
 
 6. ORDER CREATION:
-   - Only consider items AFTER the last "${SESSION_RESET_MARKER}" marker in history.
-   - Call \`create_order\` ONLY when you have ALL required fields: Name, Area, Block, Street, and House/Building (OR a Google Maps pin URL).`;
+   - Only consider items AFTER the last "${SESSION_RESET_MARKER}" marker.
+   - Call \`create_order\` ONLY when ALL required fields are present: Name, Area, Block, Street, and House/Building (or Google Maps pin URL).`;
 
 const GEMINI_TOOLS = [
   {
     functionDeclarations: [
       {
-        name: "search_products",
+        name: "list_categories",
         description:
-          "Search Shop & Hope Kuwait Supabase inventory ONLY when the customer explicitly asks about a specific product, category, or SKU. Do NOT call for greetings, casual talk, or 'I am sending a video'.",
+          "Fetch actual available product categories from Supabase. Call when customer asks what categories/items the store sells or wants to browse all categories.",
+        parameters: { type: "OBJECT", properties: {} },
+      },
+      {
+        name: "send_catalog",
+        description:
+          "Send the interactive WhatsApp Catalog button so the customer can browse products directly.",
         parameters: {
           type: "OBJECT",
           properties: {
-            query: {
+            message: {
               type: "STRING",
-              description:
-                "Clean English product keyword or SKU (e.g., 'hoodie', 'biker shorts', 'SH-CSHOP-103').",
+              description: "Short 1-line message accompanying the catalog button.",
             },
-            limit: {
-              type: "INTEGER",
-              description: "Max results to return (1 to 5).",
-            },
+          },
+        },
+      },
+      {
+        name: "search_products",
+        description:
+          "Search Shop & Hope Kuwait Supabase inventory ONLY when the customer explicitly asks about a specific product, category, or SKU. Pass a SINGLE singular English keyword (e.g. 'watch', 'hoodie', 'cream', 'serum', 'short').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            query: { type: "STRING" },
+            limit: { type: "INTEGER" },
           },
           required: ["query"],
         },
@@ -199,7 +207,7 @@ const GEMINI_TOOLS = [
             skus: {
               type: "ARRAY",
               items: { type: "STRING" },
-              description: "List of up to 5 verified SKUs from search_products.",
+              description: "Up to 5 verified SKUs from search_products.",
             },
           },
           required: ["skus"],
@@ -208,7 +216,7 @@ const GEMINI_TOOLS = [
       {
         name: "create_order",
         description:
-          "Save a confirmed Cash on Delivery (COD) order in Supabase. Only call when Name, Area, Block, Street, and House/Building (or Google Maps pin) are ALL provided.",
+          "Save a confirmed COD order in Supabase. Only call when Name, Area, Block, Street, and House/Building (or Google Maps pin) are ALL provided.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -241,14 +249,11 @@ const GEMINI_TOOLS = [
       {
         name: "handover_to_team",
         description:
-          "Pause the bot for this chat and escalate to the human team (for repeated urgent delivery requests, damaged items, complaints, unknown/unpriced product photos, or special requests).",
+          "Pause the bot for this chat and escalate to the human team.",
         parameters: {
           type: "OBJECT",
           properties: {
-            reason: {
-              type: "STRING",
-              description: "Brief reason for handover (e.g., 'urgent_delivery', 'unpriced_photo', 'damaged_item').",
-            },
+            reason: { type: "STRING" },
           },
           required: ["reason"],
         },
@@ -324,6 +329,39 @@ function isValidRealAddress(orderData: ParsedOrderJson): boolean {
   return Boolean(area) && hasBlock && hasStreet && hasHouse;
 }
 
+async function listAvailableCategoriesFromSupabase(): Promise<string[]> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("products")
+      .select("categories, name")
+      .eq("published", true)
+      .limit(200);
+
+    if (error || !data) return [];
+
+    const set = new Set<string>();
+    for (const row of data) {
+      const cats = (row as { categories?: unknown }).categories;
+      if (Array.isArray(cats)) {
+        for (const c of cats) {
+          const name = String(c || "").trim();
+          if (name && name.toLowerCase() !== "uncategorized") set.add(name);
+        }
+      } else if (typeof cats === "string" && cats.trim()) {
+        for (const part of cats.split(",")) {
+          const name = part.trim();
+          if (name && name.toLowerCase() !== "uncategorized") set.add(name);
+        }
+      }
+    }
+    return Array.from(set).slice(0, 12);
+  } catch (err) {
+    console.error("[wa-bot] listAvailableCategories error:", err);
+    return [];
+  }
+}
+
 async function isChatInHandoverMode(phone: string): Promise<boolean> {
   const cleanPhone = phone.replace(/\D/g, "");
   const supabase = getSupabaseAdmin();
@@ -368,16 +406,10 @@ async function uploadMediaBufferToMeta(params: {
       }
     );
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      console.error("[wa-bot] Meta media re-upload failed:", res.status, errText);
-      return null;
-    }
-
+    if (!res.ok) return null;
     const data = (await res.json()) as { id?: string };
     return data.id?.trim() || null;
-  } catch (err) {
-    console.error("[wa-bot] uploadMediaBufferToMeta exception:", err);
+  } catch {
     return null;
   }
 }
@@ -1141,7 +1173,7 @@ async function callGemini(contents: GeminiContent[]): Promise<GeminiPart[]> {
         contents,
         generationConfig: {
           temperature: 0.1,
-          maxOutputTokens: 1000,
+          maxOutputTokens: 800,
         },
       }),
       cache: "no-store",
@@ -1387,7 +1419,7 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
-  // 5. Build Gemini Conversation History (no blind keyword pre-search!)
+  // 5. Build Gemini Conversation History
   try {
     const supabase = getSupabaseAdmin();
     const { data: history } = await supabase
@@ -1461,7 +1493,7 @@ export async function handleAutoBotReply(params: {
         },
       });
       currentParts.push({
-        text: `Listen to this voice note and respond naturally in the exact language spoken.${quotedContext}`,
+        text: `Listen to this voice note and respond briefly in the exact language spoken.${quotedContext}`,
       });
     } else if (isImage && params.imageId) {
       const media = await downloadMetaMediaAsBase64(params.imageId);
@@ -1507,7 +1539,7 @@ export async function handleAutoBotReply(params: {
         },
       });
       currentParts.push({
-        text: `Analyze this customer video.${cleanCaption ? ` Caption: "${cleanCaption}".` : ""}${quotedContext}\nIf it's a normal product video/reel, answer briefly in customer's language. Call handover_to_team ONLY if it shows damage/defect/wrong item or complaint.`,
+        text: `Analyze this customer video.${cleanCaption ? ` Caption: "${cleanCaption}".` : ""}${quotedContext}\nIf it's a normal product video/reel, answer briefly in 1 line in customer's language. Call handover_to_team ONLY if it shows damage/defect/wrong item or complaint.`,
       });
     } else if (isGetTotalBtn) {
       currentParts.push({
@@ -1522,6 +1554,8 @@ export async function handleAutoBotReply(params: {
     // 6. Agentic Tool-Calling Loop (max 3 iterations)
     let sentImagesCount = 0;
     let firstSentSku: string | undefined;
+    let catalogRequested = false;
+    let catalogMessage = "";
     let handedOver = false;
     let orderConfirmedText = "";
     let finalReplyText = "";
@@ -1547,7 +1581,24 @@ export async function handleAutoBotReply(params: {
         const fc = part.functionCall!;
         const args = (fc.args || {}) as Record<string, unknown>;
 
-        if (fc.name === "search_products") {
+        if (fc.name === "list_categories") {
+          const categories = await listAvailableCategoriesFromSupabase();
+          responseParts.push({
+            functionResponse: {
+              name: "list_categories",
+              response: { count: categories.length, categories },
+            },
+          });
+        } else if (fc.name === "send_catalog") {
+          catalogRequested = true;
+          catalogMessage = String(args.message || "").trim();
+          responseParts.push({
+            functionResponse: {
+              name: "send_catalog",
+              response: { status: "queued" },
+            },
+          });
+        } else if (fc.name === "search_products") {
           const query = String(args.query || "").trim();
           const limit = Number(args.limit || 5);
           const results = await searchInventorySmart(query, limit);
@@ -1689,22 +1740,22 @@ export async function handleAutoBotReply(params: {
       return;
     }
 
-    if (sentImagesCount > 0) {
+    if (sentImagesCount > 0 || catalogRequested) {
+      const bodyToSend =
+        finalReplyText ||
+        catalogMessage ||
+        "Browse our catalog below or swipe-reply on any photo to order:";
       const catalogSent = await sendWhatsAppCatalogMessage({
         to: params.phone,
         customerName: params.customerName,
-        bodyText:
-          finalReplyText ||
-          "Swipe-reply on any photo to select it, or browse our full catalog below:",
+        bodyText: bodyToSend,
         thumbnailProductRetailerId: firstSentSku,
       });
       if (!catalogSent) {
         await sendWhatsAppMessage({
           to: params.phone,
           customerName: params.customerName,
-          text:
-            finalReplyText ||
-            "Swipe-reply on any photo to select it, or browse our Catalog.",
+          text: bodyToSend,
           withOrderButtons: false,
         });
       }
