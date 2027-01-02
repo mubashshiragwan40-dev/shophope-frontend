@@ -8,9 +8,12 @@ const ACCESS_TOKEN = process.env.META_WA_ACCESS_TOKEN?.trim();
 const ADDRESS_FLOW_ID = process.env.META_WA_ADDRESS_FLOW_ID?.trim() || "";
 const TEAM_PHONE_NUMBER =
   process.env.META_WA_TEAM_PHONE_NUMBER?.replace(/\D/g, "") || "";
+// Optional approved template with ONE body variable, used for team alerts
+const TEAM_ALERT_TEMPLATE = process.env.META_WA_TEAM_ALERT_TEMPLATE?.trim() || "";
+const TEAM_ALERT_LANG = process.env.META_WA_TEMPLATE_LANG?.trim() || "en";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
 const GEMINI_MODEL =
-  process.env.GEMINI_WA_MODEL?.trim() || "gemini-2.5-flash";
+  process.env.GEMINI_WA_MODEL?.trim() || "gemini-3.5-flash-lite";
 
 const SESSION_RESET_MARKER = "[SESSION_RESET]";
 const HANDOVER_PAUSE_MARKER = "[HANDOVER_ACTIVE]";
@@ -108,8 +111,12 @@ interface ParsedOrderJson {
 interface GeminiPart {
   text?: string;
   inline_data?: { mime_type: string; data: string };
-  functionCall?: { name: string; args?: Record<string, unknown> };
-  functionResponse?: { name: string; response: Record<string, unknown> };
+  functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
+  functionResponse?: {
+    id?: string;
+    name: string;
+    response: Record<string, unknown>;
+  };
 }
 
 interface GeminiContent {
@@ -157,9 +164,18 @@ ${SHOP_INFO}
    - First time customer asks for same-day/urgent delivery ("aaj hi chahiye") -> politely say standard delivery is 1-2 working days.
    - If they insist again ("pucho na", "please do something", "check with team"), ask for bulk/special discount/human agent -> call \`handover_to_team\`.
 
-6. ORDER CREATION:
+6. HONESTY RULES (MOST IMPORTANT):
+   - NEVER say a product or category is unavailable unless you called \`search_products\` in THIS turn. Earlier replies in the chat may be wrong.
+   - NEVER promise same-day delivery or any exception, discount or special arrangement. If the customer says someone already agreed to it, call \`handover_to_team\`.
+   - State prices only from tool results.
+   - For a general request like "cream" or "cosmetic", first show general items (face, eye, hand, foot) or ask which type. Show intimate-care products only when the customer asks for them.
+   - Do not resend a product photo already sent in this chat unless the customer asks to see it again.
+
+7. ORDER CREATION:
    - Only consider items AFTER the last "${SESSION_RESET_MARKER}" marker.
-   - Call \`create_order\` ONLY when ALL required fields are present: Name, Area, Block, Street, and House/Building (or Google Maps pin URL).`;
+   - Call \`create_order\` ONLY when ALL required fields are present: Name, Area, Block, Street, and House/Building (or Google Maps pin URL).
+   - Every order item MUST have the exact SKU. If you do not know it, call \`search_products\` first. Never invent a SKU or price.
+   - If \`create_order\` returns failed, tell the customer the reason briefly. Never say the order is confirmed.`;
 
 const GEMINI_TOOLS = [
   {
@@ -234,12 +250,10 @@ const GEMINI_TOOLS = [
               items: {
                 type: "OBJECT",
                 properties: {
-                  name: { type: "STRING" },
                   sku: { type: "STRING" },
                   quantity: { type: "INTEGER" },
-                  unit_price: { type: "NUMBER" },
                 },
-                required: ["name", "quantity", "unit_price"],
+                required: ["sku", "quantity"],
               },
             },
           },
@@ -271,26 +285,34 @@ function normalizeSearchToken(raw: string): string {
   return TYPO_MAP[lower] || lower;
 }
 
-function isCancelCommand(text: string): boolean {
-  const lower = text.trim().toLowerCase();
-  if (!lower) return false;
-  if (
-    lower.includes("address") ||
-    lower.includes("pata") ||
-    lower.includes("location")
-  ) {
-    return false;
-  }
-  return (
-    /^(cancel|clear|reset|start fresh|new order|radd)\b/.test(lower) ||
-    lower.includes("cancel all") ||
-    lower.includes("cancel order") ||
-    lower.includes("cancel kr") ||
-    lower.includes("cancel kar") ||
-    lower.includes("clear order") ||
-    lower.includes("sab cancel") ||
-    lower.includes("hata do") ||
-    lower.includes("order hata")
+// Words customers use that do not appear in product names
+const CATEGORY_SYNONYMS: Record<string, string[]> = {
+  cosmetic: ["cream", "serum", "collagen", "skin"],
+  cosmetics: ["cream", "serum", "collagen", "skin"],
+  skincare: ["cream", "serum", "collagen", "skin"],
+  creams: ["cream"],
+};
+
+function cleanCommand(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?۔]+$/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^(please|plz|pls) /, "")
+    .replace(/ (please|plz|pls)$/, "");
+}
+
+// Only whole-message commands, so "ye wali item hata do" does not match
+function isCartResetCommand(text: string): boolean {
+  return /^(reset|clear|clear cart|clear order|start fresh|new order)$/.test(
+    cleanCommand(text)
+  );
+}
+
+function isOrderCancelCommand(text: string): boolean {
+  return /^(cancel|radd|cancel all|sab cancel( (kar|kr) ?do)?|cancel (my |the )?order|order cancel( (kar|kr) ?do)?|cancel (kar|kr) ?do|mera order cancel (kar|kr) ?do|order hata ?do|الغاء|إلغاء|الغاء الطلب|إلغاء الطلب)$/.test(
+    cleanCommand(text)
   );
 }
 
@@ -319,6 +341,9 @@ function isValidRealAddress(orderData: ParsedOrderJson): boolean {
   ];
   if (vaguePatterns.some((p) => combined.includes(p))) return false;
 
+  // Address in the format this bot saves: "Block X, <street>, House/Bldg Y"
+  if (area && /^block [^,]+, [^,]+, house\/bldg .+/.test(addr)) return true;
+
   const hasBlock = Boolean(block) || /\bblock\b|\bblk\b/i.test(combined);
   const hasStreet =
     Boolean(street) || /\bstreet\b|\bst\b|\broad\b/i.test(combined);
@@ -336,7 +361,7 @@ async function listAvailableCategoriesFromSupabase(): Promise<string[]> {
       .from("products")
       .select("categories, name")
       .eq("published", true)
-      .limit(200);
+      .limit(1000);
 
     if (error || !data) return [];
 
@@ -365,21 +390,25 @@ async function listAvailableCategoriesFromSupabase(): Promise<string[]> {
 async function isChatInHandoverMode(phone: string): Promise<boolean> {
   const cleanPhone = phone.replace(/\D/g, "");
   const supabase = getSupabaseAdmin();
-  const { data } = await supabase
-    .from("whatsapp_messages")
-    .select("body, direction")
-    .eq("phone_number", cleanPhone)
-    .eq("direction", "outbound")
-    .order("created_at", { ascending: false })
-    .limit(15);
 
-  if (!data || data.length === 0) return false;
-  for (const row of data) {
-    const b = String(row.body || "");
-    if (b.includes(HANDOVER_RESUME_MARKER)) return false;
-    if (b.includes(HANDOVER_PAUSE_MARKER)) return true;
-  }
-  return false;
+  const latest = async (marker: string): Promise<number> => {
+    const { data } = await supabase
+      .from("whatsapp_messages")
+      .select("created_at")
+      .eq("phone_number", cleanPhone)
+      .eq("direction", "outbound")
+      .like("body", `%${marker}%`)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    return data?.created_at ? new Date(data.created_at).getTime() : 0;
+  };
+
+  const [paused, resumed] = await Promise.all([
+    latest(HANDOVER_PAUSE_MARKER),
+    latest(HANDOVER_RESUME_MARKER),
+  ]);
+  return paused > resumed;
 }
 
 async function uploadMediaBufferToMeta(params: {
@@ -414,6 +443,59 @@ async function uploadMediaBufferToMeta(params: {
   }
 }
 
+async function postToMeta(payload: Record<string, unknown>): Promise<{
+  ok: boolean;
+  id: string | null;
+}> {
+  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return { ok: false, id: null };
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ACCESS_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ messaging_product: "whatsapp", ...payload }),
+        cache: "no-store",
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id?: string }>;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      console.error("[wa-bot] Meta send failed:", res.status, data.error?.message);
+    }
+    return { ok: res.ok, id: data.messages?.[0]?.id?.trim() || null };
+  } catch (err) {
+    console.error("[wa-bot] Meta network error:", err);
+    return { ok: false, id: null };
+  }
+}
+
+async function logOutbound(params: {
+  phone: string;
+  customerName: string | null;
+  body: string;
+  type?: string;
+  waMessageId?: string | null;
+  ok?: boolean;
+}): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  const { error } = await supabase.from("whatsapp_messages").insert({
+    wa_message_id: params.waMessageId ?? null,
+    phone_number: params.phone.replace(/\D/g, ""),
+    customer_name: params.customerName,
+    direction: "outbound",
+    message_type: params.type || "text",
+    body: params.body,
+    status: params.ok === false ? "failed" : "sent",
+  });
+  if (error) console.error("[wa-bot] Outbound log failed:", error.message);
+}
+
 async function forwardToTeamForHandover(params: {
   customerPhone: string;
   customerName: string | null;
@@ -426,25 +508,32 @@ async function forwardToTeamForHandover(params: {
 }): Promise<void> {
   if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !TEAM_PHONE_NUMBER) return;
 
+  // A template reaches the team even when the 24h window is closed
+  if (TEAM_ALERT_TEMPLATE) {
+    const summary =
+      `+${params.customerPhone} | ${params.customerName || "Unknown"} | ${params.reason || params.messageType}`
+        .replace(/\s+/g, " ")
+        .slice(0, 900);
+    await postToMeta({
+      to: TEAM_PHONE_NUMBER,
+      type: "template",
+      template: {
+        name: TEAM_ALERT_TEMPLATE,
+        language: { code: TEAM_ALERT_LANG },
+        components: [
+          { type: "body", parameters: [{ type: "text", text: summary }] },
+        ],
+      },
+    });
+  }
+
   const header = `🔔 *New Customer Handover*\n• Customer: ${params.customerName || "Unknown"}\n• Phone: +${params.customerPhone}\n• Type: ${params.messageType}${params.reason ? `\n• Reason: ${params.reason}` : ""}${params.textBody ? `\n• Message: ${params.textBody}` : ""}\n\nReply \`#resume ${params.customerPhone}\` when done to re-enable the bot for this chat.`;
 
-  await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        to: TEAM_PHONE_NUMBER,
-        type: "text",
-        text: { preview_url: false, body: header.slice(0, 4096) },
-      }),
-      cache: "no-store",
-    }
-  ).catch((err) => console.error("[wa-bot] Team text forward failed:", err));
+  await postToMeta({
+    to: TEAM_PHONE_NUMBER,
+    type: "text",
+    text: { preview_url: false, body: header.slice(0, 4096) },
+  });
 
   const mediaId = params.imageId || params.audioId || params.videoId;
   const mediaType = params.imageId
@@ -457,7 +546,7 @@ async function forwardToTeamForHandover(params: {
 
   if (!mediaId || !mediaType) return;
 
-  const sendMedia = async (targetMediaId: string) => {
+  const sendMedia = (targetMediaId: string) => {
     const mediaPayload: Record<string, unknown> = { id: targetMediaId };
     if (mediaType !== "audio") {
       mediaPayload.caption =
@@ -466,27 +555,14 @@ async function forwardToTeamForHandover(params: {
           1024
         );
     }
-    return fetch(
-      `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${ACCESS_TOKEN}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: TEAM_PHONE_NUMBER,
-          type: mediaType,
-          [mediaType]: mediaPayload,
-        }),
-        cache: "no-store",
-      }
-    );
+    return postToMeta({
+      to: TEAM_PHONE_NUMBER,
+      type: mediaType,
+      [mediaType]: mediaPayload,
+    });
   };
 
-  let mediaRes = await sendMedia(mediaId);
-  if (mediaRes.ok) return;
+  if ((await sendMedia(mediaId)).ok) return;
 
   const downloaded = await downloadMetaMediaAsBase64(mediaId);
   if (!downloaded) return;
@@ -507,11 +583,7 @@ async function forwardToTeamForHandover(params: {
     filename: `handover_${Date.now()}.${ext}`,
   });
 
-  if (!freshMediaId) return;
-  mediaRes = await sendMedia(freshMediaId);
-  if (!mediaRes.ok) {
-    console.error("[wa-bot] Re-uploaded team media forward failed:", mediaRes.status);
-  }
+  if (freshMediaId) await sendMedia(freshMediaId);
 }
 
 async function getLastSavedAddress(
@@ -556,67 +628,46 @@ async function sendWhatsAppMessage(params: {
   text: string;
   withOrderButtons?: boolean;
 }): Promise<void> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return;
-
   const bodyText = params.text.slice(0, params.withOrderButtons ? 1000 : 4096);
 
-  const payload = params.withOrderButtons
-    ? {
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "interactive",
-        interactive: {
-          type: "button",
-          body: { text: bodyText },
-          action: {
-            buttons: [
-              {
-                type: "reply",
-                reply: { id: "BTN_GET_TOTAL", title: "Get Total / Order" },
-              },
-              {
-                type: "reply",
-                reply: { id: "BTN_ADD_MORE", title: "Add More Items" },
-              },
-            ],
+  const result = await postToMeta(
+    params.withOrderButtons
+      ? {
+          recipient_type: "individual",
+          to: params.to,
+          type: "interactive",
+          interactive: {
+            type: "button",
+            body: { text: bodyText },
+            action: {
+              buttons: [
+                {
+                  type: "reply",
+                  reply: { id: "BTN_GET_TOTAL", title: "Get Total / Order" },
+                },
+                {
+                  type: "reply",
+                  reply: { id: "BTN_ADD_MORE", title: "Add More Items" },
+                },
+              ],
+            },
           },
-        },
-      }
-    : {
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "text",
-        text: { preview_url: false, body: bodyText },
-      };
-
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      cache: "no-store",
-    }
+        }
+      : {
+          recipient_type: "individual",
+          to: params.to,
+          type: "text",
+          text: { preview_url: false, body: bodyText },
+        }
   );
 
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-
-  const supabase = getSupabaseAdmin();
-  await supabase.from("whatsapp_messages").insert({
-    wa_message_id: data.messages?.[0]?.id?.trim() || null,
-    phone_number: params.to,
-    customer_name: params.customerName,
-    direction: "outbound",
-    message_type: params.withOrderButtons ? "interactive" : "text",
+  await logOutbound({
+    phone: params.to,
+    customerName: params.customerName,
     body: params.text,
-    status: res.ok ? "sent" : "failed",
+    type: params.withOrderButtons ? "interactive" : "text",
+    waMessageId: result.id,
+    ok: result.ok,
   });
 }
 
@@ -626,52 +677,32 @@ async function sendWhatsAppCatalogMessage(params: {
   bodyText: string;
   thumbnailProductRetailerId?: string;
 }): Promise<boolean> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return false;
-
   const parameters: Record<string, string> = {};
   if (params.thumbnailProductRetailerId) {
     parameters.thumbnail_product_retailer_id = params.thumbnailProductRetailerId;
   }
 
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
+  const result = await postToMeta({
+    recipient_type: "individual",
+    to: params.to,
+    type: "interactive",
+    interactive: {
+      type: "catalog_message",
+      body: { text: params.bodyText.slice(0, 1024) },
+      action: {
+        name: "catalog_message",
+        ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
       },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "interactive",
-        interactive: {
-          type: "catalog_message",
-          body: { text: params.bodyText.slice(0, 1024) },
-          action: {
-            name: "catalog_message",
-            ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
-          },
-        },
-      }),
-      cache: "no-store",
-    }
-  );
+    },
+  });
 
-  if (!res.ok) return false;
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-  const supabase = getSupabaseAdmin();
-  await supabase.from("whatsapp_messages").insert({
-    wa_message_id: data.messages?.[0]?.id?.trim() || null,
-    phone_number: params.to,
-    customer_name: params.customerName,
-    direction: "outbound",
-    message_type: "interactive",
+  if (!result.ok) return false;
+  await logOutbound({
+    phone: params.to,
+    customerName: params.customerName,
     body: `${params.bodyText} [Catalog Sent]`,
-    status: "sent",
+    type: "interactive",
+    waMessageId: result.id,
   });
   return true;
 }
@@ -681,69 +712,73 @@ async function sendWhatsAppAddressFlow(params: {
   customerName: string | null;
   bodyText: string;
 }): Promise<void> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !ADDRESS_FLOW_ID) {
-    await sendWhatsAppMessage({
+  if (ADDRESS_FLOW_ID) {
+    const result = await postToMeta({
+      recipient_type: "individual",
       to: params.to,
-      customerName: params.customerName,
-      text: `${params.bodyText}\n\n${ADDRESS_FORM_TEMPLATE}`,
-    });
-    return;
-  }
-
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "interactive",
-        interactive: {
-          type: "flow",
-          body: { text: params.bodyText.slice(0, 1000) },
-          action: {
-            name: "flow",
-            parameters: {
-              flow_message_version: "3",
-              flow_token: `shophope_${Date.now()}`,
-              flow_id: ADDRESS_FLOW_ID,
-              flow_cta: "Fill Delivery Address",
-              flow_action: "navigate",
-              flow_action_payload: { screen: "ADDRESS_SCREEN" },
-            },
+      type: "interactive",
+      interactive: {
+        type: "flow",
+        body: { text: params.bodyText.slice(0, 1000) },
+        action: {
+          name: "flow",
+          parameters: {
+            flow_message_version: "3",
+            flow_token: `shophope_${Date.now()}`,
+            flow_id: ADDRESS_FLOW_ID,
+            flow_cta: "Fill Delivery Address",
+            flow_action: "navigate",
+            flow_action_payload: { screen: "ADDRESS_SCREEN" },
           },
         },
-      }),
-      cache: "no-store",
-    }
-  );
-
-  if (!res.ok) {
-    await sendWhatsAppMessage({
-      to: params.to,
-      customerName: params.customerName,
-      text: `${params.bodyText}\n\n${ADDRESS_FORM_TEMPLATE}`,
+      },
     });
-    return;
+
+    if (result.ok) {
+      await logOutbound({
+        phone: params.to,
+        customerName: params.customerName,
+        body: `${params.bodyText} [Flow Form Sent]`,
+        type: "interactive",
+        waMessageId: result.id,
+      });
+      return;
+    }
   }
 
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-  const supabase = getSupabaseAdmin();
-  await supabase.from("whatsapp_messages").insert({
-    wa_message_id: data.messages?.[0]?.id?.trim() || null,
-    phone_number: params.to,
-    customer_name: params.customerName,
-    direction: "outbound",
-    message_type: "interactive",
-    body: `${params.bodyText} [Flow Form Sent]`,
-    status: "sent",
+  await sendWhatsAppMessage({
+    to: params.to,
+    customerName: params.customerName,
+    text: `${params.bodyText}\n\n${ADDRESS_FORM_TEMPLATE}`,
+  });
+}
+
+async function sendTwoButtons(params: {
+  to: string;
+  customerName: string | null;
+  bodyText: string;
+  buttons: Array<{ id: string; title: string }>;
+}): Promise<void> {
+  const result = await postToMeta({
+    recipient_type: "individual",
+    to: params.to,
+    type: "interactive",
+    interactive: {
+      type: "button",
+      body: { text: params.bodyText.slice(0, 1000) },
+      action: {
+        buttons: params.buttons.map((reply) => ({ type: "reply", reply })),
+      },
+    },
+  });
+
+  await logOutbound({
+    phone: params.to,
+    customerName: params.customerName,
+    body: params.bodyText,
+    type: "interactive",
+    waMessageId: result.id,
+    ok: result.ok,
   });
 }
 
@@ -752,54 +787,12 @@ async function sendSavedAddressChoiceButtons(params: {
   customerName: string | null;
   bodyText: string;
 }): Promise<void> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN) return;
-
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "interactive",
-        interactive: {
-          type: "button",
-          body: { text: params.bodyText.slice(0, 1000) },
-          action: {
-            buttons: [
-              {
-                type: "reply",
-                reply: { id: "BTN_USE_SAVED_ADDR", title: "Use Saved Address" },
-              },
-              {
-                type: "reply",
-                reply: { id: "BTN_NEW_ADDR", title: "New Address" },
-              },
-            ],
-          },
-        },
-      }),
-      cache: "no-store",
-    }
-  );
-
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-  const supabase = getSupabaseAdmin();
-  await supabase.from("whatsapp_messages").insert({
-    wa_message_id: data.messages?.[0]?.id?.trim() || null,
-    phone_number: params.to,
-    customer_name: params.customerName,
-    direction: "outbound",
-    message_type: "interactive",
-    body: params.bodyText,
-    status: res.ok ? "sent" : "failed",
+  await sendTwoButtons({
+    ...params,
+    buttons: [
+      { id: "BTN_USE_SAVED_ADDR", title: "Use Saved Address" },
+      { id: "BTN_NEW_ADDR", title: "New Address" },
+    ],
   });
 }
 
@@ -808,42 +801,33 @@ async function sendWhatsAppImage(params: {
   customerName: string | null;
   imageUrl: string;
   caption: string;
-}): Promise<void> {
-  if (!PHONE_NUMBER_ID || !ACCESS_TOKEN || !params.imageUrl) return;
+}): Promise<boolean> {
+  if (!params.imageUrl) return false;
   const safeCaption = params.caption.trim().slice(0, 1024);
 
-  const res = await fetch(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: params.to,
-        type: "image",
-        image: { link: params.imageUrl, caption: safeCaption },
-      }),
-      cache: "no-store",
-    }
-  );
-
-  const data = (await res.json().catch(() => ({}))) as {
-    messages?: Array<{ id?: string }>;
-  };
-  const supabase = getSupabaseAdmin();
-  await supabase.from("whatsapp_messages").insert({
-    wa_message_id: data.messages?.[0]?.id?.trim() || null,
-    phone_number: params.to,
-    customer_name: params.customerName,
-    direction: "outbound",
-    message_type: "image",
-    body: `[Image] ${safeCaption}`,
-    status: res.ok ? "sent" : "failed",
+  const result = await postToMeta({
+    recipient_type: "individual",
+    to: params.to,
+    type: "image",
+    image: { link: params.imageUrl, caption: safeCaption },
   });
+
+  await logOutbound({
+    phone: params.to,
+    customerName: params.customerName,
+    body: `[Image] ${safeCaption}`,
+    type: "image",
+    waMessageId: result.id,
+    ok: result.ok,
+  });
+  return result.ok;
+}
+
+function pickPrice(sale: unknown, regular: unknown): number {
+  const s = Number(sale);
+  const r = Number(regular);
+  if (Number.isFinite(s) && s > 0) return s;
+  return Number.isFinite(r) && r >= 0 ? r : 0;
 }
 
 async function lookupInventoryBySkus(
@@ -856,89 +840,88 @@ async function lookupInventoryBySkus(
   if (cleanSkus.length === 0) return map;
 
   const supabase = getSupabaseAdmin();
+  const variationCols =
+    "id, sku, name, regular_price, sale_price, in_stock, stock_qty, published, image_url, product_id";
+  const productCols =
+    "id, sku, name, regular_price, sale_price, in_stock, stock_qty, published, primary_image";
+
+  // The catalog feed uses VAR-<id> / PROD-<id> when a SKU is empty
+  const idsFor = (prefix: string): number[] =>
+    cleanSkus
+      .map((s) => s.match(new RegExp(`^${prefix}-(\\d+)$`))?.[1])
+      .filter(Boolean)
+      .map(Number);
+
+  const addVariation = async (v: Record<string, unknown>, key: string) => {
+    let image = v.image_url ? String(v.image_url).trim() : null;
+    if (!image && v.product_id) {
+      const { data: parent } = await supabase
+        .from("products")
+        .select("primary_image")
+        .eq("id", Number(v.product_id))
+        .maybeSingle();
+      image = parent?.primary_image ? String(parent.primary_image).trim() : null;
+    }
+    const stockQty = typeof v.stock_qty === "number" ? v.stock_qty : null;
+    map[key] = {
+      sku: key,
+      name: String(v.name || key).trim(),
+      unitPrice: pickPrice(v.sale_price, v.regular_price),
+      inStock: v.in_stock === true && (stockQty === null || stockQty > 0),
+      stockQty,
+      imageUrl: image,
+    };
+  };
+
+  const addProduct = (p: Record<string, unknown>, key: string) => {
+    const stockQty = typeof p.stock_qty === "number" ? p.stock_qty : null;
+    map[key] = {
+      sku: key,
+      name: String(p.name || key).trim(),
+      unitPrice: pickPrice(p.sale_price, p.regular_price),
+      inStock: p.in_stock === true && (stockQty === null || stockQty > 0),
+      stockQty,
+      imageUrl: p.primary_image ? String(p.primary_image).trim() : null,
+    };
+  };
 
   const { data: variations } = await supabase
     .from("product_variations")
-    .select(
-      "sku, name, regular_price, sale_price, in_stock, stock_qty, published, image_url, product_id"
-    )
+    .select(variationCols)
     .in("sku", cleanSkus)
     .eq("published", true);
-
-  const missingVarProductIds: number[] = [];
   for (const v of variations || []) {
-    if (!v.image_url && v.product_id) {
-      missingVarProductIds.push(Number(v.product_id));
-    }
+    await addVariation(v, String(v.sku || "").trim());
   }
 
-  const parentImages = new Map<number, string>();
-  if (missingVarProductIds.length > 0) {
-    const { data: parents } = await supabase
-      .from("products")
-      .select("id, primary_image")
-      .in("id", Array.from(new Set(missingVarProductIds)));
-    for (const p of parents || []) {
-      if (p.primary_image) {
-        parentImages.set(Number(p.id), String(p.primary_image).trim());
-      }
-    }
+  const { data: products } = await supabase
+    .from("products")
+    .select(productCols)
+    .in("sku", cleanSkus)
+    .eq("published", true);
+  for (const p of products || []) {
+    const sku = String(p.sku || "").trim();
+    if (!map[sku]) addProduct(p, sku);
   }
 
-  for (const v of variations || []) {
-    const sku = String(v.sku || "").trim();
-    const sale = Number(v.sale_price);
-    const reg = Number(v.regular_price);
-    const unitPrice =
-      Number.isFinite(sale) && sale > 0
-        ? sale
-        : Number.isFinite(reg) && reg >= 0
-          ? reg
-          : 0;
-    const stockQty = typeof v.stock_qty === "number" ? v.stock_qty : null;
-    map[sku] = {
-      sku,
-      name: String(v.name || sku).trim(),
-      unitPrice,
-      inStock: v.in_stock === true && (stockQty === null || stockQty > 0),
-      stockQty,
-      imageUrl:
-        (v.image_url ? String(v.image_url).trim() : null) ||
-        parentImages.get(Number(v.product_id)) ||
-        null,
-    };
-  }
-
-  const remainingSkus = cleanSkus.filter((s) => !map[s]);
-  if (remainingSkus.length > 0) {
-    const { data: products } = await supabase
-      .from("products")
-      .select(
-        "sku, name, regular_price, sale_price, in_stock, stock_qty, published, primary_image"
-      )
-      .in("sku", remainingSkus)
+  const varIds = idsFor("VAR");
+  if (varIds.length > 0) {
+    const { data } = await supabase
+      .from("product_variations")
+      .select(variationCols)
+      .in("id", varIds)
       .eq("published", true);
+    for (const v of data || []) await addVariation(v, `VAR-${v.id}`);
+  }
 
-    for (const p of products || []) {
-      const sku = String(p.sku || "").trim();
-      const sale = Number(p.sale_price);
-      const reg = Number(p.regular_price);
-      const unitPrice =
-        Number.isFinite(sale) && sale > 0
-          ? sale
-          : Number.isFinite(reg) && reg >= 0
-            ? reg
-            : 0;
-      const stockQty = typeof p.stock_qty === "number" ? p.stock_qty : null;
-      map[sku] = {
-        sku,
-        name: String(p.name || sku).trim(),
-        unitPrice,
-        inStock: p.in_stock === true && (stockQty === null || stockQty > 0),
-        stockQty,
-        imageUrl: p.primary_image ? String(p.primary_image).trim() : null,
-      };
-    }
+  const prodIds = idsFor("PROD");
+  if (prodIds.length > 0) {
+    const { data } = await supabase
+      .from("products")
+      .select(productCols)
+      .in("id", prodIds)
+      .eq("published", true);
+    for (const p of data || []) addProduct(p, `PROD-${p.id}`);
   }
 
   return map;
@@ -955,43 +938,78 @@ async function searchInventorySmart(
     .split(/\s+/)
     .filter((w) => w.length >= 2)
     .map(normalizeSearchToken)
-    .slice(0, 3);
+    .flatMap((w) => CATEGORY_SYNONYMS[w] || [w])
+    .slice(0, 4);
 
   if (tokens.length === 0) return [];
 
   const orConditions = tokens
-    .flatMap((token) => [`name.ilike.%${token}%`, `sku.ilike.%${token}%`])
+    .flatMap((token) => [
+      `name.ilike.%${token}%`,
+      `sku.ilike.%${token}%`,
+      `short_description.ilike.%${token}%`,
+    ])
     .join(",");
 
   const supabase = getSupabaseAdmin();
   const { data: products } = await supabase
     .from("products")
     .select(
-      "sku, name, regular_price, sale_price, in_stock, stock_qty, primary_image"
+      "id, sku, name, regular_price, sale_price, in_stock, stock_qty, primary_image"
     )
     .eq("published", true)
     .or(orConditions)
-    .limit(Math.min(5, Math.max(1, limit)));
+    .limit(Math.min(10, Math.max(5, limit || 8)));
 
   return (products || []).map((p) => {
-    const sale = Number(p.sale_price);
-    const reg = Number(p.regular_price);
-    const unitPrice =
-      Number.isFinite(sale) && sale > 0
-        ? sale
-        : Number.isFinite(reg) && reg >= 0
-          ? reg
-          : 0;
     const stockQty = typeof p.stock_qty === "number" ? p.stock_qty : null;
     return {
-      sku: String(p.sku || "").trim(),
+      sku: String(p.sku || `PROD-${p.id}`).trim(),
       name: String(p.name || "Product").trim(),
-      unitPrice,
+      unitPrice: pickPrice(p.sale_price, p.regular_price),
       inStock: p.in_stock === true && (stockQty === null || stockQty > 0),
       stockQty,
       imageUrl: p.primary_image ? String(p.primary_image).trim() : null,
     };
   });
+}
+
+// Price, name and stock always come from the database, never from the AI
+async function verifyOrderItems(
+  items: ParsedOrderJson["items"]
+): Promise<
+  | { ok: true; items: NonNullable<ParsedOrderJson["items"]> }
+  | { ok: false; reason: string }
+> {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, reason: "No items in the order." };
+  }
+
+  const wanted = new Map<string, number>();
+  for (const it of items) {
+    const sku = String(it.sku || "").trim();
+    if (!sku) return { ok: false, reason: "SKU missing. Search the product first." };
+    const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+    wanted.set(sku, (wanted.get(sku) || 0) + qty);
+  }
+
+  const verified = await lookupInventoryBySkus(Array.from(wanted.keys()));
+  const result: NonNullable<ParsedOrderJson["items"]> = [];
+
+  for (const [sku, quantity] of wanted) {
+    const item = verified[sku];
+    if (!item) return { ok: false, reason: `SKU ${sku} not found.` };
+    if (!item.inStock) return { ok: false, reason: `${item.name} is out of stock.` };
+    if (item.stockQty !== null && quantity > item.stockQty) {
+      return { ok: false, reason: `Only ${item.stockQty} pc of ${item.name} available.` };
+    }
+    if (item.unitPrice <= 0) {
+      return { ok: false, reason: `Price not set for ${item.name}. Hand over to team.` };
+    }
+    result.push({ sku, quantity, name: item.name, unit_price: item.unitPrice });
+  }
+
+  return { ok: true, items: result };
 }
 
 async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
@@ -1031,35 +1049,35 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
   }
 }
 
-async function cancelLatestWaOrderInSupabase(
-  phone: string
-): Promise<string | null> {
-  try {
-    const supabase = getSupabaseAdmin();
-    const formattedPhone = `+${phone.replace(/\D/g, "")}`;
+async function getLatestOpenWaOrder(phone: string): Promise<string | null> {
+  const supabase = getSupabaseAdmin();
+  const { data } = await supabase
+    .from("orders")
+    .select("order_number")
+    .eq("customer_phone", `+${phone.replace(/\D/g, "")}`)
+    .eq("status", "processing")
+    .like("order_number", "WA-%")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return data ? String(data.order_number) : null;
+}
 
-    const { data: latestOrder } = await supabase
-      .from("orders")
-      .select("id, order_number")
-      .eq("customer_phone", formattedPhone)
-      .eq("status", "processing")
-      .like("order_number", "WA-%")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!latestOrder) return null;
-
-    await supabase
-      .from("orders")
-      .update({ status: "cancelled" })
-      .eq("id", latestOrder.id);
-
-    return String(latestOrder.order_number);
-  } catch (err) {
-    console.error("[wa-bot] Failed to cancel latest order:", err);
-    return null;
-  }
+// Cancels only the given order, only if it belongs to this phone and is still open
+async function cancelWaOrder(
+  phone: string,
+  orderNumber: string
+): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("orders")
+    .update({ status: "cancelled" })
+    .eq("customer_phone", `+${phone.replace(/\D/g, "")}`)
+    .eq("order_number", orderNumber)
+    .eq("status", "processing")
+    .select("id");
+  if (error) console.error("[wa-bot] Cancel failed:", error.message);
+  return !error && Boolean(data?.length);
 }
 
 async function saveConfirmedOrderToSupabase(params: {
@@ -1082,19 +1100,28 @@ async function saveConfirmedOrderToSupabase(params: {
       : [];
     if (items.length === 0) return null;
 
-    const computedSubtotal = items.reduce((sum, it) => {
-      const qty = Math.max(1, Number(it.quantity || 1));
-      const price = Math.max(0, Number(it.unit_price || 0));
-      return sum + qty * price;
-    }, 0);
+    const computedSubtotal = Number(
+      items
+        .reduce(
+          (sum, it) => sum + Number(it.quantity) * Number(it.unit_price),
+          0
+        )
+        .toFixed(3)
+    );
 
     const shippingFee = computedSubtotal >= 20 ? 0 : 1;
     const total = computedSubtotal + shippingFee;
-    const orderNumber = `WA-${Date.now().toString().slice(-6)}`;
+    const orderNumber = `WA-${Date.now().toString().slice(-8)}`;
+
+    const rawStreet = String(params.orderData.street || "").trim();
+    const street =
+      rawStreet && !/\b(street|st|road)\b/i.test(rawStreet)
+        ? `Street ${rawStreet}`
+        : rawStreet;
 
     const structuredAddress = [
       params.orderData.block ? `Block ${params.orderData.block}` : "",
-      params.orderData.street ? `${params.orderData.street}` : "",
+      street,
       params.orderData.house ? `House/Bldg ${params.orderData.house}` : "",
       params.orderData.floor_apt ? `${params.orderData.floor_apt}` : "",
     ]
@@ -1107,7 +1134,7 @@ async function saveConfirmedOrderToSupabase(params: {
         order_number: orderNumber,
         status: "processing",
         currency: "KWD",
-        subtotal: Number(computedSubtotal.toFixed(3)),
+        subtotal: computedSubtotal,
         shipping_fee: Number(shippingFee.toFixed(3)),
         total: Number(total.toFixed(3)),
         customer_name:
@@ -1126,34 +1153,37 @@ async function saveConfirmedOrderToSupabase(params: {
       .select("id, order_number")
       .single();
 
-    if (orderErr || !orderRow) return null;
+    if (orderErr || !orderRow) {
+      console.error("[wa-bot] Order insert failed:", orderErr?.message);
+      return null;
+    }
 
-    const orderItems = items.map((it) => {
-      const qty = Math.max(1, Number(it.quantity || 1));
-      const unitPrice = Math.max(0, Number(it.unit_price || 0));
-      return {
+    const { error: itemsErr } = await supabase.from("order_items").insert(
+      items.map((it) => ({
         order_id: orderRow.id,
-        sku: it.sku ? String(it.sku).trim() : null,
-        name: String(it.name || "Product").trim(),
-        quantity: qty,
-        unit_price: Number(unitPrice.toFixed(3)),
-        line_total: Number((qty * unitPrice).toFixed(3)),
-      };
-    });
-
-    await supabase.from("order_items").insert(orderItems);
-
-    const totalItemCount = items.reduce(
-      (sum, it) => sum + Math.max(1, Number(it.quantity || 1)),
-      0
+        sku: String(it.sku),
+        name: String(it.name),
+        quantity: Number(it.quantity),
+        unit_price: Number(Number(it.unit_price).toFixed(3)),
+        line_total: Number(
+          (Number(it.quantity) * Number(it.unit_price)).toFixed(3)
+        ),
+      }))
     );
+
+    // Do not keep an order with no items
+    if (itemsErr) {
+      console.error("[wa-bot] Order items insert failed:", itemsErr.message);
+      await supabase.from("orders").delete().eq("id", orderRow.id);
+      return null;
+    }
 
     return {
       orderNumber: String(orderRow.order_number),
-      subtotal: Number(computedSubtotal.toFixed(3)),
+      subtotal: computedSubtotal,
       shippingFee: Number(shippingFee.toFixed(3)),
       total: Number(total.toFixed(3)),
-      itemCount: totalItemCount,
+      itemCount: items.reduce((sum, it) => sum + Number(it.quantity), 0),
     };
   } catch (err) {
     console.error("[wa-bot] Order save exception:", err);
@@ -1162,35 +1192,39 @@ async function saveConfirmedOrderToSupabase(params: {
 }
 
 async function callGemini(contents: GeminiContent[]): Promise<GeminiPart[]> {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY!)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        tools: GEMINI_TOOLS,
-        contents,
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 800,
-        },
-      }),
-      cache: "no-store",
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY!)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            tools: GEMINI_TOOLS,
+            contents,
+            generationConfig: { maxOutputTokens: 2000 },
+          }),
+          cache: "no-store",
+        }
+      );
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
+        };
+        const parts = json.candidates?.[0]?.content?.parts ?? [];
+        if (parts.length > 0) return parts;
+      } else {
+        const errText = await res.text().catch(() => "");
+        console.error("[wa-bot] Gemini API error:", res.status, errText);
+      }
+    } catch (err) {
+      console.error("[wa-bot] Gemini network error:", err);
     }
-  );
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    console.error("[wa-bot] Gemini API error:", res.status, errText);
-    return [];
+    if (attempt === 1) await sleep(800);
   }
-
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
-  };
-
-  return json.candidates?.[0]?.content?.parts ?? [];
+  return [];
 }
 
 export async function handleAutoBotReply(params: {
@@ -1198,6 +1232,7 @@ export async function handleAutoBotReply(params: {
   customerName: string | null;
   messageType: string;
   textBody: string;
+  waMessageId?: string;
   imageId?: string;
   audioId?: string;
   videoId?: string;
@@ -1216,15 +1251,10 @@ export async function handleAutoBotReply(params: {
   ) {
     const targetPhone = effectiveTextBody.replace(/[^0-9]/g, "");
     if (targetPhone.length >= 8) {
-      const supabase = getSupabaseAdmin();
-      await supabase.from("whatsapp_messages").insert({
-        wa_message_id: null,
-        phone_number: targetPhone,
-        customer_name: null,
-        direction: "outbound",
-        message_type: "text",
+      await logOutbound({
+        phone: targetPhone,
+        customerName: null,
         body: `${HANDOVER_RESUME_MARKER} Bot re-enabled by team.`,
-        status: "sent",
       });
       await sendWhatsAppMessage({
         to: TEAM_PHONE_NUMBER,
@@ -1242,8 +1272,7 @@ export async function handleAutoBotReply(params: {
   }
 
   // 2. If chat is in handover mode, forward directly to team & keep bot silent
-  const inHandover = await isChatInHandoverMode(senderDigits);
-  if (inHandover && !isCancelCommand(effectiveTextBody)) {
+  if (await isChatInHandoverMode(senderDigits)) {
     await forwardToTeamForHandover({
       customerPhone: senderDigits,
       customerName: params.customerName,
@@ -1258,13 +1287,15 @@ export async function handleAutoBotReply(params: {
 
   if (!GEMINI_API_KEY && params.messageType !== "order") return;
   if (
-    params.messageType !== "text" &&
-    params.messageType !== "image" &&
-    params.messageType !== "audio" &&
-    params.messageType !== "video" &&
-    params.messageType !== "order" &&
-    params.messageType !== "interactive" &&
-    params.messageType !== "button"
+    ![
+      "text",
+      "image",
+      "audio",
+      "video",
+      "order",
+      "interactive",
+      "button",
+    ].includes(params.messageType)
   ) {
     return;
   }
@@ -1283,9 +1314,11 @@ export async function handleAutoBotReply(params: {
     for (const req of requested) {
       const dbItem = verifiedMap[req.product_retailer_id];
       const qty = Math.max(1, Number(req.quantity || 1));
-      if (!dbItem || !dbItem.inStock) {
+      const tooMany =
+        dbItem && dbItem.stockQty !== null && qty > dbItem.stockQty;
+      if (!dbItem || !dbItem.inStock || tooMany) {
         oosLines.push(
-          `• ${dbItem?.name || req.product_retailer_id} (Out of stock)`
+          `• ${dbItem?.name || req.product_retailer_id} (${tooMany && dbItem.inStock ? `only ${dbItem.stockQty} available` : "Out of stock"})`
         );
         continue;
       }
@@ -1328,7 +1361,38 @@ export async function handleAutoBotReply(params: {
     return;
   }
 
-  // 4. Quick button handlers
+  // 4. Cancel confirmation buttons
+  const confirmCancel = effectiveTextBody.match(/^\[Reply\] Cancel (WA-\d+)$/);
+  if (confirmCancel) {
+    const orderNumber = confirmCancel[1];
+    const done = await cancelWaOrder(params.phone, orderNumber);
+    const msg = done
+      ? `Order #${orderNumber} cancelled.`
+      : `Order #${orderNumber} cannot be cancelled now. Please contact +965 99429456.`;
+    if (done) {
+      await logOutbound({
+        phone: senderDigits,
+        customerName: params.customerName,
+        body: `${SESSION_RESET_MARKER} ${msg}`,
+      });
+    }
+    await sendWhatsAppMessage({
+      to: params.phone,
+      customerName: params.customerName,
+      text: msg,
+    });
+    return;
+  }
+  if (effectiveTextBody === "[Reply] Keep Order") {
+    await sendWhatsAppMessage({
+      to: params.phone,
+      customerName: params.customerName,
+      text: "OK, your order is not cancelled.",
+    });
+    return;
+  }
+
+  // Quick button handlers
   if (
     effectiveTextBody.includes("Add More Items") ||
     effectiveTextBody.includes("BTN_ADD_MORE")
@@ -1394,29 +1458,38 @@ export async function handleAutoBotReply(params: {
     effectiveTextBody = `Confirm COD order with my saved address:\nName: ${saved.customer_name}\nGovernorate: ${saved.governorate}\nArea: ${saved.area}\nAddress: ${saved.address_1}\nMap: ${saved.location_pin_url}`;
   }
 
-  if (params.messageType === "text" && isCancelCommand(effectiveTextBody)) {
-    const supabase = getSupabaseAdmin();
-    const cancelledOrderNum = await cancelLatestWaOrderInSupabase(params.phone);
-    const resetMsg = cancelledOrderNum
-      ? `Order #${cancelledOrderNum} cancelled. Cart cleared.`
-      : "Cart cleared.";
+  if (params.messageType === "text") {
+    const wantsCancel = isOrderCancelCommand(effectiveTextBody);
+    if (wantsCancel || isCartResetCommand(effectiveTextBody)) {
+      const openOrder = wantsCancel
+        ? await getLatestOpenWaOrder(params.phone)
+        : null;
 
-    await supabase.from("whatsapp_messages").insert({
-      wa_message_id: null,
-      phone_number: senderDigits,
-      customer_name: params.customerName,
-      direction: "outbound",
-      message_type: "text",
-      body: `${SESSION_RESET_MARKER} ${HANDOVER_RESUME_MARKER} ${resetMsg}`,
-      status: "sent",
-    });
+      if (openOrder) {
+        await sendTwoButtons({
+          to: params.phone,
+          customerName: params.customerName,
+          bodyText: `Cancel order #${openOrder}?`,
+          buttons: [
+            { id: "BTN_CANCEL_YES", title: `Cancel ${openOrder}` },
+            { id: "BTN_CANCEL_NO", title: "Keep Order" },
+          ],
+        });
+        return;
+      }
 
-    await sendWhatsAppMessage({
-      to: params.phone,
-      customerName: params.customerName,
-      text: resetMsg,
-    });
-    return;
+      await logOutbound({
+        phone: senderDigits,
+        customerName: params.customerName,
+        body: `${SESSION_RESET_MARKER} Cart reset.`,
+      });
+      await sendWhatsAppMessage({
+        to: params.phone,
+        customerName: params.customerName,
+        text: "Cart cleared.",
+      });
+      return;
+    }
   }
 
   // 5. Build Gemini Conversation History
@@ -1424,12 +1497,19 @@ export async function handleAutoBotReply(params: {
     const supabase = getSupabaseAdmin();
     const { data: history } = await supabase
       .from("whatsapp_messages")
-      .select("direction, body")
+      .select("direction, body, wa_message_id")
       .eq("phone_number", senderDigits)
       .order("created_at", { ascending: false })
-      .limit(20);
+      .limit(30);
 
-    const chronological = (history ?? []).reverse();
+    // The current message is added separately below
+    const chronological = (history ?? [])
+      .filter(
+        (row) =>
+          !params.waMessageId || row.wa_message_id !== params.waMessageId
+      )
+      .reverse();
+
     let startIdx = 0;
     for (let i = chronological.length - 1; i >= 0; i--) {
       if (String(chronological[i].body || "").includes(SESSION_RESET_MARKER)) {
@@ -1437,12 +1517,13 @@ export async function handleAutoBotReply(params: {
         break;
       }
     }
-    const activeHistory = chronological.slice(startIdx);
 
-    const contents: GeminiContent[] = activeHistory.map((row) => ({
-      role: row.direction === "inbound" ? "user" : "model",
-      parts: [{ text: String(row.body || "") }],
-    }));
+    const contents: GeminiContent[] = chronological
+      .slice(startIdx)
+      .map((row) => ({
+        role: row.direction === "inbound" ? "user" : "model",
+        parts: [{ text: String(row.body || "") }],
+      }));
 
     const currentParts: GeminiPart[] = [];
     const isImage = params.messageType === "image" && Boolean(params.imageId);
@@ -1453,10 +1534,10 @@ export async function handleAutoBotReply(params: {
       effectiveTextBody.includes("BTN_GET_TOTAL");
 
     const cleanCaption = effectiveTextBody
-      .replace(/^\[Image\]\s*/i, "")
       .replace(/^\[Image received\]$/i, "")
-      .replace(/^\[Video\]\s*/i, "")
       .replace(/^\[Video received\]$/i, "")
+      .replace(/^\[Image\]\s*/i, "")
+      .replace(/^\[Video\]\s*/i, "")
       .trim();
 
     let quotedContext = "";
@@ -1513,14 +1594,10 @@ export async function handleAutoBotReply(params: {
           customerName: params.customerName,
           text: "Thank you for sharing this video. Our team has received your request and will connect with you shortly.",
         });
-        await supabase.from("whatsapp_messages").insert({
-          wa_message_id: null,
-          phone_number: senderDigits,
-          customer_name: params.customerName,
-          direction: "outbound",
-          message_type: "text",
+        await logOutbound({
+          phone: senderDigits,
+          customerName: params.customerName,
           body: `${HANDOVER_PAUSE_MARKER} [REASON: VIDEO_DOWNLOAD_FAILED]`,
-          status: "sent",
         });
         await forwardToTeamForHandover({
           customerPhone: senderDigits,
@@ -1551,7 +1628,7 @@ export async function handleAutoBotReply(params: {
 
     contents.push({ role: "user", parts: currentParts });
 
-    // 6. Agentic Tool-Calling Loop (max 3 iterations)
+    // 6. Agentic Tool-Calling Loop (max 5 iterations)
     let sentImagesCount = 0;
     let firstSentSku: string | undefined;
     let catalogRequested = false;
@@ -1559,8 +1636,13 @@ export async function handleAutoBotReply(params: {
     let handedOver = false;
     let orderConfirmedText = "";
     let finalReplyText = "";
+    let searched = false;
+    let corrected = false;
+    const wantsRepeat = /dobara|phir se|fir se|again|resend/i.test(
+      effectiveTextBody
+    );
 
-    for (let step = 0; step < 3; step++) {
+    for (let step = 0; step < 5; step++) {
       const modelParts = await callGemini(contents);
       if (modelParts.length === 0) break;
 
@@ -1571,70 +1653,93 @@ export async function handleAutoBotReply(params: {
         .map((p) => p.text || "")
         .join("")
         .trim();
-      if (textParts) finalReplyText = textParts;
+      // Text written before a tool result is not a final answer
+      finalReplyText = functionCalls.length === 0 ? textParts : "";
 
-      if (functionCalls.length === 0) break;
+      if (functionCalls.length === 0) {
+        // "Not available" without searching: make the model search first
+        const denies =
+          /available (nahi|nahin)|nahi(n)? (hai|hain|milta)|not available|do(n't| not) (have|sell)|غير متوفر/i.test(
+            textParts
+          );
+        if (denies && !searched && !corrected) {
+          corrected = true;
+          finalReplyText = "";
+          contents.push({
+            role: "user",
+            parts: [
+              {
+                text: "[SYSTEM CHECK] You have not searched inventory in this turn. Call search_products for what the customer asked, then answer.",
+              },
+            ],
+          });
+          continue;
+        }
+        break;
+      }
 
       const responseParts: GeminiPart[] = [];
 
       for (const part of functionCalls) {
         const fc = part.functionCall!;
         const args = (fc.args || {}) as Record<string, unknown>;
+        const respond = (response: Record<string, unknown>) =>
+          responseParts.push({
+            functionResponse: { id: fc.id, name: fc.name, response },
+          });
 
         if (fc.name === "list_categories") {
           const categories = await listAvailableCategoriesFromSupabase();
-          responseParts.push({
-            functionResponse: {
-              name: "list_categories",
-              response: { count: categories.length, categories },
-            },
-          });
+          respond({ count: categories.length, categories });
         } else if (fc.name === "send_catalog") {
           catalogRequested = true;
           catalogMessage = String(args.message || "").trim();
-          responseParts.push({
-            functionResponse: {
-              name: "send_catalog",
-              response: { status: "queued" },
-            },
-          });
+          respond({ status: "queued" });
         } else if (fc.name === "search_products") {
+          searched = true;
           const query = String(args.query || "").trim();
           const limit = Number(args.limit || 5);
           const results = await searchInventorySmart(query, limit);
-          responseParts.push({
-            functionResponse: {
-              name: "search_products",
-              response: { count: results.length, products: results },
-            },
-          });
+          respond({ count: results.length, products: results });
         } else if (fc.name === "send_product_images") {
           const rawSkus = Array.isArray(args.skus) ? args.skus : [];
-          const skus = rawSkus.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+          const skus = rawSkus
+            .map((s) => String(s).trim())
+            .filter(Boolean)
+            .filter(
+              (sku) =>
+                wantsRepeat ||
+                !chronological
+                  .slice(startIdx)
+                  .some((row) =>
+                    String(row.body || "").includes(`SKU: ${sku} —`)
+                  )
+            )
+            .slice(0, 5);
           if (!params.replyToWaMessageId && skus.length > 0) {
             const imgLookup = await lookupInventoryBySkus(skus);
             for (const sku of skus) {
               const item = imgLookup[sku];
               if (item?.imageUrl) {
-                await sendWhatsAppImage({
+                const sent = await sendWhatsAppImage({
                   to: params.phone,
                   customerName: params.customerName,
                   imageUrl: item.imageUrl,
                   caption: `${item.name || item.sku}\nSKU: ${item.sku} — KD ${item.unitPrice.toFixed(3)}${item.inStock ? "" : " (Out of stock)"}`,
                 });
+                if (!sent) continue;
                 if (!firstSentSku) firstSentSku = item.sku;
                 sentImagesCount++;
                 await sleep(100);
               }
             }
           }
-          responseParts.push({
-            functionResponse: {
-              name: "send_product_images",
-              response: { sent_count: sentImagesCount },
-            },
+          respond({
+            sent_count: sentImagesCount,
+            note: "Photos already sent earlier in this chat are skipped.",
           });
         } else if (fc.name === "create_order") {
+          if (orderConfirmedText) continue;
           const orderData = args as unknown as ParsedOrderJson;
           if (!isValidRealAddress(orderData)) {
             await sendWhatsAppAddressFlow({
@@ -1644,35 +1749,26 @@ export async function handleAutoBotReply(params: {
             });
             return;
           }
+          const checked = await verifyOrderItems(orderData.items);
+          if (!checked.ok) {
+            respond({ status: "failed", reason: checked.reason });
+            continue;
+          }
           const saved = await saveConfirmedOrderToSupabase({
             phone: params.phone,
             fallbackName: params.customerName,
-            orderData,
+            orderData: { ...orderData, items: checked.items },
           });
           if (saved) {
             orderConfirmedText = `✅ *Order #${saved.orderNumber} Confirmed!*\n• Items: ${saved.itemCount}\n• Subtotal: KD ${saved.subtotal.toFixed(3)}\n• Delivery: KD ${saved.shippingFee.toFixed(3)}\n• *Total (COD): KD ${saved.total.toFixed(3)}*\n\nThank you for shopping with Shop & Hope Kuwait.`;
-            await supabase.from("whatsapp_messages").insert({
-              wa_message_id: null,
-              phone_number: senderDigits,
-              customer_name: params.customerName,
-              direction: "outbound",
-              message_type: "text",
+            await logOutbound({
+              phone: senderDigits,
+              customerName: params.customerName,
               body: `${SESSION_RESET_MARKER} Order #${saved.orderNumber} completed.`,
-              status: "sent",
             });
-            responseParts.push({
-              functionResponse: {
-                name: "create_order",
-                response: { status: "confirmed", order_number: saved.orderNumber },
-              },
-            });
+            respond({ status: "confirmed", order_number: saved.orderNumber });
           } else {
-            responseParts.push({
-              functionResponse: {
-                name: "create_order",
-                response: { status: "failed" },
-              },
-            });
+            respond({ status: "failed", reason: "Could not save the order." });
           }
         } else if (fc.name === "handover_to_team") {
           const reason = String(args.reason || "escalated_by_ai");
@@ -1680,16 +1776,11 @@ export async function handleAutoBotReply(params: {
             to: params.phone,
             customerName: params.customerName,
             text: "Thank you for sharing this. Our team has received your request and will connect with you shortly.",
-            withOrderButtons: false,
           });
-          await supabase.from("whatsapp_messages").insert({
-            wa_message_id: null,
-            phone_number: senderDigits,
-            customer_name: params.customerName,
-            direction: "outbound",
-            message_type: "text",
+          await logOutbound({
+            phone: senderDigits,
+            customerName: params.customerName,
             body: `${HANDOVER_PAUSE_MARKER} [REASON: ${reason}]`,
-            status: "sent",
           });
           await forwardToTeamForHandover({
             customerPhone: senderDigits,
@@ -1712,12 +1803,32 @@ export async function handleAutoBotReply(params: {
 
     if (handedOver) return;
 
+    // Never let a same-day promise reach the customer
+    const promisesSameDay =
+      /(same[- ]?day|aaj( hi)?)[^.?!]*(mil ja(a)?ye?g[ia]|deliver(y)? (ho ja|kar d)[a-z]*)/i.test(
+        finalReplyText
+      ) && !/\b(nahi|nahin)\b/i.test(finalReplyText);
+    if (promisesSameDay) {
+      await sendWhatsAppMessage({
+        to: params.phone,
+        customerName: params.customerName,
+        text: "Standard delivery 1-2 working days hai. Aaj delivery ke liye team confirm karke aapko batayegi.",
+      });
+      await forwardToTeamForHandover({
+        customerPhone: senderDigits,
+        customerName: params.customerName,
+        messageType: params.messageType,
+        textBody: effectiveTextBody,
+        reason: "SAME_DAY_DELIVERY_REQUEST",
+      });
+      return;
+    }
+
     if (orderConfirmedText) {
       await sendWhatsAppMessage({
         to: params.phone,
         customerName: params.customerName,
         text: orderConfirmedText,
-        withOrderButtons: false,
       });
       return;
     }
@@ -1756,22 +1867,47 @@ export async function handleAutoBotReply(params: {
           to: params.phone,
           customerName: params.customerName,
           text: bodyToSend,
-          withOrderButtons: false,
         });
       }
       return;
     }
 
     if (finalReplyText) {
-      const isNotedConfirmation = finalReplyText.startsWith("✅ Noted:");
       await sendWhatsAppMessage({
         to: params.phone,
         customerName: params.customerName,
         text: finalReplyText,
-        withOrderButtons: isNotedConfirmation,
+        withOrderButtons: finalReplyText.startsWith("✅ Noted:"),
       });
+      return;
     }
+
+    // Nothing to send: never leave the customer without a reply
+    await sendFallback(params, effectiveTextBody);
   } catch (err) {
     console.error("[wa-bot] Auto-reply failed:", err);
+    await sendFallback(params, effectiveTextBody).catch(() => {});
   }
+}
+
+async function sendFallback(
+  params: {
+    phone: string;
+    customerName: string | null;
+    messageType: string;
+  },
+  textBody: string
+): Promise<void> {
+  await sendWhatsAppMessage({
+    to: params.phone,
+    customerName: params.customerName,
+    text: "Sorry, we could not process this. Our team will check and reply shortly.",
+  });
+  await forwardToTeamForHandover({
+    customerPhone: params.phone.replace(/\D/g, ""),
+    customerName: params.customerName,
+    messageType: params.messageType,
+    textBody,
+    reason: "BOT_NO_REPLY",
+  });
 }

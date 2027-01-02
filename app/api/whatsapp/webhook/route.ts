@@ -105,7 +105,11 @@ function verifySignature(
   signatureHeader: string | null
 ): boolean {
   const appSecret = process.env.META_WA_APP_SECRET?.trim();
-  if (!appSecret) return true;
+  if (!appSecret) {
+    // Reject unsigned requests: without this, anyone could post fake orders
+    console.error("[wa-webhook] META_WA_APP_SECRET is not set");
+    return false;
+  }
   if (!signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
 
   const expectedHex = createHmac("sha256", appSecret)
@@ -362,88 +366,7 @@ export async function POST(request: Request): Promise<NextResponse> {
             }
           }
 
-          const rows = await Promise.all(
-            value.messages.map(async (msg) => {
-              const phone = normalizePhone(msg.from);
-              if (!phone) return null;
-
-              const { messageType, body } = extractMessageContent(msg);
-              const customerName = contactsByWaId.get(phone) ?? null;
-
-              let mediaUrl: string | null = null;
-              if (msg.type === "video" && msg.video?.id) {
-                mediaUrl = await saveInboundMediaToSupabase(
-                  msg.video.id,
-                  msg.video.mime_type || "video/mp4"
-                );
-              } else if (msg.type === "image" && msg.image?.id) {
-                mediaUrl = await saveInboundMediaToSupabase(
-                  msg.image.id,
-                  msg.image.mime_type || "image/jpeg"
-                );
-              } else if (msg.type === "audio" && msg.audio?.id) {
-                mediaUrl = await saveInboundMediaToSupabase(
-                  msg.audio.id,
-                  msg.audio.mime_type || "audio/ogg"
-                );
-              } else if (msg.type === "document" && msg.document?.id) {
-                mediaUrl = await saveInboundMediaToSupabase(
-                  msg.document.id,
-                  msg.document.mime_type || "application/pdf"
-                );
-              }
-
-              return {
-                wa_message_id: msg.id?.trim() || null,
-                phone_number: phone,
-                customer_name: customerName,
-                direction: "inbound",
-                message_type: messageType,
-                body,
-                media_url: mediaUrl,
-                status: "received",
-                created_at: toIsoTimestamp(msg.timestamp),
-              };
-            })
-          );
-
-          const validRows = rows.filter(
-            (row): row is NonNullable<typeof row> => row !== null
-          );
-
-          if (validRows.length > 0) {
-            const withWaId = validRows.filter((r) => Boolean(r.wa_message_id));
-            const withoutWaId = validRows.filter((r) => !r.wa_message_id);
-
-            if (withWaId.length > 0) {
-              const { error } = await supabase
-                .from("whatsapp_messages")
-                .upsert(withWaId, {
-                  onConflict: "wa_message_id",
-                  ignoreDuplicates: true,
-                });
-              if (error) {
-                console.error(
-                  "[wa-webhook] Inbound upsert error:",
-                  error.message
-                );
-              }
-            }
-
-            if (withoutWaId.length > 0) {
-              const { error } = await supabase
-                .from("whatsapp_messages")
-                .insert(withoutWaId);
-              if (error) {
-                console.error(
-                  "[wa-webhook] Inbound insert error:",
-                  error.message
-                );
-              }
-            }
-          }
-
-          // Trigger AI auto-reply / Flow / Saved Address checkout
+          // Save and reply one message at a time, in order
           for (const msg of value.messages) {
             const phone = normalizePhone(msg.from);
             if (!phone) continue;
@@ -451,13 +374,61 @@ export async function POST(request: Request): Promise<NextResponse> {
             const { messageType, body, orderPayload } =
               extractMessageContent(msg);
             const customerName = contactsByWaId.get(phone) ?? null;
+            const waMessageId = msg.id?.trim() || null;
 
+            const media =
+              msg.video || msg.image || msg.audio || msg.document || null;
+            const mediaUrl = media?.id
+              ? await saveInboundMediaToSupabase(
+                  media.id,
+                  media.mime_type || "application/octet-stream"
+                )
+              : null;
+
+            const row = {
+              wa_message_id: waMessageId,
+              phone_number: phone,
+              customer_name: customerName,
+              direction: "inbound",
+              message_type: messageType,
+              body,
+              media_url: mediaUrl,
+              status: "received",
+              created_at: toIsoTimestamp(msg.timestamp),
+            };
+
+            if (waMessageId) {
+              const { data: inserted, error } = await supabase
+                .from("whatsapp_messages")
+                .upsert(row, {
+                  onConflict: "wa_message_id",
+                  ignoreDuplicates: true,
+                })
+                .select("wa_message_id");
+
+              if (error) {
+                console.error("[wa-webhook] Inbound upsert error:", error.message);
+              } else if (!inserted?.length) {
+                // Meta sent the same message again: do not reply or order twice
+                continue;
+              }
+            } else {
+              const { error } = await supabase
+                .from("whatsapp_messages")
+                .insert(row);
+              if (error) {
+                console.error("[wa-webhook] Inbound insert error:", error.message);
+              }
+            }
+
+            // Trigger AI auto-reply / Flow / Saved Address checkout
             await handleAutoBotReply({
               phone,
               customerName,
               messageType,
               textBody:
                 msg.type === "text" ? msg.text?.body?.trim() || "" : body,
+              waMessageId: waMessageId ?? undefined,
               imageId: msg.type === "image" ? msg.image?.id : undefined,
               audioId: msg.type === "audio" ? msg.audio?.id : undefined,
               videoId: msg.type === "video" ? msg.video?.id : undefined,
@@ -473,6 +444,10 @@ export async function POST(request: Request): Promise<NextResponse> {
             const waMessageId = st.id?.trim();
             const nextStatus = st.status?.trim().toLowerCase() || "";
             if (!waMessageId || !ALLOWED_STATUSES.has(nextStatus)) continue;
+
+            if (nextStatus === "failed") {
+              console.error("[wa-webhook] Delivery failed:", st.errors);
+            }
 
             const { error } = await supabase
               .from("whatsapp_messages")
