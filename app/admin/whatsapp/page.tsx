@@ -21,6 +21,7 @@ interface WhatsAppMessage {
   direction: "inbound" | "outbound";
   message_type: string;
   body: string;
+  media_url?: string | null;
   status: "received" | "sent" | "delivered" | "read" | "failed" | string;
   created_at: string;
 }
@@ -777,9 +778,15 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
               >
                 {activeThread.map((msg) => {
                   const outbound = msg.direction === "outbound";
-                  const extractedUrl = extractFirstUrl(msg.body);
+                  const mediaUrl =
+                    msg.media_url?.trim() || extractFirstUrl(msg.body);
                   const isImageMsg =
-                    msg.message_type === "image" && Boolean(extractedUrl);
+                    msg.message_type === "image" && Boolean(mediaUrl);
+                  const isVideoMsg =
+                    msg.message_type === "video" && Boolean(mediaUrl);
+                  const isAudioMsg =
+                    msg.message_type === "audio" && Boolean(mediaUrl);
+
                   return (
                     <div
                       key={msg.id}
@@ -799,20 +806,40 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                             {msg.message_type}
                           </span>
                         )}
-                        {isImageMsg && extractedUrl && (
+
+                        {isVideoMsg && mediaUrl && (
+                          <video
+                            src={mediaUrl}
+                            controls
+                            playsInline
+                            className="mb-2 max-h-72 w-full max-w-[300px] rounded-md border border-black/10 bg-black"
+                          />
+                        )}
+
+                        {isImageMsg && mediaUrl && (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
-                            src={extractedUrl}
+                            src={mediaUrl}
                             alt="WhatsApp attachment"
                             className="mb-2 max-h-60 rounded-md border border-black/10 object-cover"
                           />
                         )}
+
+                        {isAudioMsg && mediaUrl && (
+                          <audio
+                            src={mediaUrl}
+                            controls
+                            className="mb-2 w-full min-w-[220px]"
+                          />
+                        )}
+
                         <p className="whitespace-pre-wrap break-words">
                           {msg.body}
                         </p>
-                        {!isImageMsg && extractedUrl && (
+
+                        {!isImageMsg && !isVideoMsg && !isAudioMsg && mediaUrl && (
                           <a
-                            href={extractedUrl}
+                            href={mediaUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="mt-1.5 inline-block text-xs font-semibold text-[#c2185b] underline"
@@ -820,6 +847,18 @@ export default function AdminWhatsAppInboxPage(): ReactNode {
                             Open Attachment / Map
                           </a>
                         )}
+
+                        {(isVideoMsg || isImageMsg) && mediaUrl && (
+                          <a
+                            href={mediaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-1 inline-block text-[11px] font-medium text-[#c2185b] underline"
+                          >
+                            Open in new tab
+                          </a>
+                        )}
+
                         <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-[#6c757d]">
                           <span>{formatDateTime(msg.created_at)}</span>
                           {outbound && statusBadge(msg.status) && (

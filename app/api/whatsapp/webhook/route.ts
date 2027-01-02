@@ -120,6 +120,82 @@ function verifySignature(
   return timingSafeEqual(expectedBuf, receivedBuf);
 }
 
+async function saveInboundMediaToSupabase(
+  mediaId: string,
+  fallbackMime: string
+): Promise<string | null> {
+  const token = process.env.META_WA_ACCESS_TOKEN?.trim();
+  const version = process.env.META_WA_GRAPH_VERSION?.trim() || "v21.0";
+  if (!token || !mediaId) return null;
+
+  try {
+    // 1. Get temporary download URL from Meta
+    const metaRes = await fetch(
+      `https://graph.facebook.com/${version}/${mediaId}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      }
+    );
+    if (!metaRes.ok) {
+      console.error("[wa-webhook] Media meta lookup failed:", metaRes.status);
+      return null;
+    }
+
+    const meta = (await metaRes.json()) as {
+      url?: string;
+      mime_type?: string;
+    };
+    if (!meta.url) return null;
+
+    // 2. Download binary file
+    const fileRes = await fetch(meta.url, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (!fileRes.ok) {
+      console.error("[wa-webhook] Media download failed:", fileRes.status);
+      return null;
+    }
+
+    const buffer = Buffer.from(await fileRes.arrayBuffer());
+    const mime = (meta.mime_type || fallbackMime).split(";")[0].trim();
+
+    let ext = "bin";
+    if (mime.includes("video")) ext = "mp4";
+    else if (mime.includes("audio")) ext = "ogg";
+    else if (mime.includes("png")) ext = "png";
+    else if (mime.includes("webp")) ext = "webp";
+    else if (mime.includes("jpeg") || mime.includes("jpg")) ext = "jpg";
+    else if (mime.includes("pdf")) ext = "pdf";
+
+    const filePath = `inbound/${Date.now()}_${mediaId}.${ext}`;
+
+    // 3. Upload to Supabase public bucket "whatsapp-media"
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase.storage
+      .from("whatsapp-media")
+      .upload(filePath, buffer, {
+        contentType: mime,
+        upsert: false,
+      });
+
+    if (error) {
+      console.error("[wa-webhook] Supabase storage upload failed:", error.message);
+      return null;
+    }
+
+    const { data } = supabase.storage
+      .from("whatsapp-media")
+      .getPublicUrl(filePath);
+
+    return data.publicUrl || null;
+  } catch (err) {
+    console.error("[wa-webhook] saveInboundMediaToSupabase error:", err);
+    return null;
+  }
+}
+
 function extractMessageContent(msg: WaMessage): {
   messageType: string;
   body: string;
@@ -286,13 +362,36 @@ export async function POST(request: Request): Promise<NextResponse> {
             }
           }
 
-          const rows = value.messages
-            .map((msg) => {
+          const rows = await Promise.all(
+            value.messages.map(async (msg) => {
               const phone = normalizePhone(msg.from);
               if (!phone) return null;
 
               const { messageType, body } = extractMessageContent(msg);
               const customerName = contactsByWaId.get(phone) ?? null;
+
+              let mediaUrl: string | null = null;
+              if (msg.type === "video" && msg.video?.id) {
+                mediaUrl = await saveInboundMediaToSupabase(
+                  msg.video.id,
+                  msg.video.mime_type || "video/mp4"
+                );
+              } else if (msg.type === "image" && msg.image?.id) {
+                mediaUrl = await saveInboundMediaToSupabase(
+                  msg.image.id,
+                  msg.image.mime_type || "image/jpeg"
+                );
+              } else if (msg.type === "audio" && msg.audio?.id) {
+                mediaUrl = await saveInboundMediaToSupabase(
+                  msg.audio.id,
+                  msg.audio.mime_type || "audio/ogg"
+                );
+              } else if (msg.type === "document" && msg.document?.id) {
+                mediaUrl = await saveInboundMediaToSupabase(
+                  msg.document.id,
+                  msg.document.mime_type || "application/pdf"
+                );
+              }
 
               return {
                 wa_message_id: msg.id?.trim() || null,
@@ -301,15 +400,20 @@ export async function POST(request: Request): Promise<NextResponse> {
                 direction: "inbound",
                 message_type: messageType,
                 body,
+                media_url: mediaUrl,
                 status: "received",
                 created_at: toIsoTimestamp(msg.timestamp),
               };
             })
-            .filter((row): row is NonNullable<typeof row> => row !== null);
+          );
 
-          if (rows.length > 0) {
-            const withWaId = rows.filter((r) => Boolean(r.wa_message_id));
-            const withoutWaId = rows.filter((r) => !r.wa_message_id);
+          const validRows = rows.filter(
+            (row): row is NonNullable<typeof row> => row !== null
+          );
+
+          if (validRows.length > 0) {
+            const withWaId = validRows.filter((r) => Boolean(r.wa_message_id));
+            const withoutWaId = validRows.filter((r) => !r.wa_message_id);
 
             if (withWaId.length > 0) {
               const { error } = await supabase
