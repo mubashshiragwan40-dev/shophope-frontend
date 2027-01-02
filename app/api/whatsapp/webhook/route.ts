@@ -356,6 +356,7 @@ export async function POST(request: Request): Promise<NextResponse> {
                 msg.type === "text" ? msg.text?.body?.trim() || "" : body,
               imageId: msg.type === "image" ? msg.image?.id : undefined,
               audioId: msg.type === "audio" ? msg.audio?.id : undefined,
+              videoId: msg.type === "video" ? msg.video?.id : undefined,
               orderPayload,
               replyToWaMessageId: msg.context?.id?.trim() || undefined,
             });
