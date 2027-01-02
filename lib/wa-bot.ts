@@ -34,6 +34,76 @@ const SEARCH_STOP_WORDS = new Set([
   "ko",
   "mein",
   "me",
+  "mai",
+  "main",
+  "mene",
+  "maine",
+  "are",
+  "arre",
+  "yaar",
+  "bro",
+  "ji",
+  "haan",
+  "nahi",
+  "nhi",
+  "wo",
+  "woh",
+  "ye",
+  "yeh",
+  "jo",
+  "to",
+  "toh",
+  "bhi",
+  "se",
+  "par",
+  "pe",
+  "ab",
+  "kese",
+  "kaise",
+  "kaisa",
+  "kaisi",
+  "kuch",
+  "koi",
+  "kisi",
+  "mera",
+  "meri",
+  "mere",
+  "ap",
+  "aap",
+  "apke",
+  "aapke",
+  "tum",
+  "tera",
+  "teri",
+  "tere",
+  "video",
+  "vdo",
+  "clip",
+  "reel",
+  "audio",
+  "voice",
+  "note",
+  "message",
+  "msg",
+  "share",
+  "bheja",
+  "bheji",
+  "bhejo",
+  "diya",
+  "di",
+  "kiya",
+  "kar",
+  "karo",
+  "kr",
+  "kro",
+  "raha",
+  "rahi",
+  "rahe",
+  "tha",
+  "thi",
+  "the",
+  "ho",
+  "hoga",
   "show",
   "send",
   "give",
@@ -53,7 +123,6 @@ const SEARCH_STOP_WORDS = new Set([
   "items",
   "do",
   "de",
-  "bhejo",
   "dikhao",
   "dikhana",
   "chahiye",
@@ -62,9 +131,6 @@ const SEARCH_STOP_WORDS = new Set([
   "rate",
   "kitne",
   "kitna",
-  "aap",
-  "apke",
-  "aapke",
   "pass",
   "paas",
   "ya",
@@ -74,10 +140,14 @@ const SEARCH_STOP_WORDS = new Set([
   "konse",
   "wali",
   "wala",
-  "the",
   "and",
   "for",
   "with",
+  "that",
+  "this",
+  "have",
+  "you",
+  "about",
 ]);
 
 const TYPO_MAP: Record<string, string> = {
@@ -185,17 +255,19 @@ ${SHOP_INFO}
 
 2. STRICT INVENTORY & ANTI-HALLUCINATION:
    - NEVER guess or invent product names, SKUs, availability, or prices!
-   - When [INVENTORY_LOOKUP] is EMPTY, reply ONLY: "Sorry, not found in our catalog right now. Please share a photo if you have one."
+   - When [INVENTORY_LOOKUP] is EMPTY, reply ONLY: "Sorry, not found in our catalog right now. Please share a photo if you have one." (in the customer's language).
    - Prices are ALWAYS for **1 single piece (1 pc)** unless explicitly printed otherwise (e.g. "2 PCS", "Set of 3").
 
 3. AUTO PRODUCT IMAGE SENDING (NO DUPLICATE TEXT LIST):
    - When [INVENTORY_LOOKUP] has matching products and the customer is searching/asking for products or images, emit [[SEND_IMAGE:SKU]] tags (max 5).
-   - CRITICAL: Because every image ALREADY includes the Name, SKU, and KD Price in its caption, DO NOT repeat a numbered 1-5 text list below the images! Write ONLY 1 short line: "Swipe-reply on any photo to select it."
+   - CRITICAL: Because every image ALREADY includes the Name, SKU, and KD Price in its caption, DO NOT repeat a numbered 1-5 text list below the images! Write ONLY 1 short line in the customer's language.
    - CRITICAL: NEVER emit [[SEND_IMAGE:SKU]] when the customer is replying to/selecting a quoted product (e.g., "ye", "ye wali", "this one", "1 pc"). Just reply in 1 line:
      "✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)"
 
-4. STRICT LANGUAGE RULES:
-   - Reply strictly in the language of the customer's LATEST message (English, Arabic, or minimal Hinglish).
+4. STRICT LANGUAGE MIRRORING (CRITICAL):
+   - If the customer writes in **Roman Hindi / Hinglish** (e.g., "kese ho", "hoodie hai kya", "ye kitne ka hai", "are mene jo video share ki"), you MUST reply in **natural Roman Hinglish** (e.g., "Main theek hoon! Aaj kya order karna chahenge?", "Ji, hoodie available hai."). NEVER switch to pure English when the customer writes Hinglish!
+   - If the customer writes in **English**, reply in **English**.
+   - If the customer writes in **Arabic**, reply in **Arabic**.
 
 5. ORDER BILLING & EXACT WEBSITE CHECKOUT FORM:
    - Scan conversation history ONLY AFTER the last "${SESSION_RESET_MARKER}" marker.
@@ -297,20 +369,23 @@ function isValidRealAddress(orderData: ParsedOrderJson): boolean {
 }
 
 async function isChatInHandoverMode(phone: string): Promise<boolean> {
+  const cleanPhone = phone.replace(/\D/g, "");
   const supabase = getSupabaseAdmin();
   const { data } = await supabase
     .from("whatsapp_messages")
-    .select("body")
-    .eq("phone_number", phone)
-    .or(
-      `body.ilike.%${HANDOVER_PAUSE_MARKER}%,body.ilike.%${HANDOVER_RESUME_MARKER}%`
-    )
+    .select("body, direction")
+    .eq("phone_number", cleanPhone)
+    .eq("direction", "outbound")
     .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(15);
 
-  if (!data?.body) return false;
-  return String(data.body).includes(HANDOVER_PAUSE_MARKER);
+  if (!data || data.length === 0) return false;
+  for (const row of data) {
+    const b = String(row.body || "");
+    if (b.includes(HANDOVER_RESUME_MARKER)) return false;
+    if (b.includes(HANDOVER_PAUSE_MARKER)) return true;
+  }
+  return false;
 }
 
 async function forwardToTeamForHandover(params: {
@@ -326,7 +401,7 @@ async function forwardToTeamForHandover(params: {
 
   const header = `🔔 *New Customer Handover*\n• Customer: ${params.customerName || "Unknown"}\n• Phone: +${params.customerPhone}\n• Type: ${params.messageType}${params.textBody ? `\n• Message: ${params.textBody}` : ""}\n\nReply \`#resume ${params.customerPhone}\` when done to re-enable the bot for this chat.`;
 
-  await fetch(
+  const textRes = await fetch(
     `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
     {
       method: "POST",
@@ -344,6 +419,11 @@ async function forwardToTeamForHandover(params: {
     }
   );
 
+  if (!textRes.ok) {
+    const errText = await textRes.text().catch(() => "");
+    console.error("[wa-bot] Team text forward failed:", textRes.status, errText);
+  }
+
   const mediaId = params.imageId || params.audioId || params.videoId;
   const mediaType = params.imageId
     ? "image"
@@ -354,7 +434,7 @@ async function forwardToTeamForHandover(params: {
         : null;
 
   if (mediaId && mediaType) {
-    await fetch(
+    const mediaRes = await fetch(
       `https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`,
       {
         method: "POST",
@@ -366,11 +446,30 @@ async function forwardToTeamForHandover(params: {
           messaging_product: "whatsapp",
           to: TEAM_PHONE_NUMBER,
           type: mediaType,
-          [mediaType]: { id: mediaId },
+          [mediaType]: {
+            id: mediaId,
+            ...(mediaType !== "audio"
+              ? {
+                  caption: `Customer: +${params.customerPhone}${params.textBody ? ` | ${params.textBody}` : ""}`.slice(
+                    0,
+                    1024
+                  ),
+                }
+              : {}),
+          },
         }),
         cache: "no-store",
       }
     );
+
+    if (!mediaRes.ok) {
+      const errBody = await mediaRes.text().catch(() => "");
+      console.error(
+        `[wa-bot] Team ${mediaType} forward failed:`,
+        mediaRes.status,
+        errBody
+      );
+    }
   }
 }
 
@@ -939,7 +1038,11 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
         cache: "no-store",
       }
     );
-    if (!metaRes.ok) return null;
+    if (!metaRes.ok) {
+      const errText = await metaRes.text().catch(() => "");
+      console.error("[wa-bot] Meta media lookup failed:", metaRes.status, errText);
+      return null;
+    }
     const metaData = (await metaRes.json()) as {
       url?: string;
       mime_type?: string;
@@ -950,7 +1053,11 @@ async function downloadMetaMediaAsBase64(mediaId: string): Promise<{
       headers: { Authorization: `Bearer ${ACCESS_TOKEN}` },
       cache: "no-store",
     });
-    if (!fileRes.ok) return null;
+    if (!fileRes.ok) {
+      const errText = await fileRes.text().catch(() => "");
+      console.error("[wa-bot] Meta media file download failed:", fileRes.status, errText);
+      return null;
+    }
 
     const arrayBuffer = await fileRes.arrayBuffer();
     const base64 = Buffer.from(arrayBuffer).toString("base64");
@@ -1154,7 +1261,7 @@ export async function handleAutoBotReply(params: {
   }
 
   // -0.5. If THIS chat is currently handed over to the team, keep bot silent & forward message to team
-  const inHandover = await isChatInHandoverMode(params.phone);
+  const inHandover = await isChatInHandoverMode(senderDigits);
   if (inHandover && !isCancelCommand(effectiveTextBody)) {
     await forwardToTeamForHandover({
       customerPhone: senderDigits,
@@ -1325,7 +1432,7 @@ export async function handleAutoBotReply(params: {
 
     await supabase.from("whatsapp_messages").insert({
       wa_message_id: null,
-      phone_number: params.phone,
+      phone_number: senderDigits,
       customer_name: params.customerName,
       direction: "outbound",
       message_type: "text",
@@ -1347,7 +1454,7 @@ export async function handleAutoBotReply(params: {
     const { data: history } = await supabase
       .from("whatsapp_messages")
       .select("direction, body")
-      .eq("phone_number", params.phone)
+      .eq("phone_number", senderDigits)
       .order("created_at", { ascending: false })
       .limit(20);
 
@@ -1465,7 +1572,7 @@ export async function handleAutoBotReply(params: {
 
       if (hasCaptionQuestion) {
         currentParts.push({
-          text: `Customer message with image: "${cleanCaption}"${quotedContext}${inventoryContext}\n\nIf a clear KD price tag is visible or matched in [INVENTORY_LOOKUP], reply in 1 short line in the same language. Otherwise reply ONLY: '[TEAM_HANDOVER]'`,
+          text: `Customer message with image: "${cleanCaption}"${quotedContext}${inventoryContext}\n\nIf a clear KD price tag is visible or matched in [INVENTORY_LOOKUP], reply in 1 short line in the same language (Hinglish->Hinglish, English->English, Arabic->Arabic). Otherwise reply ONLY: '[TEAM_HANDOVER]'`,
         });
       } else {
         currentParts.push({
@@ -1475,6 +1582,10 @@ export async function handleAutoBotReply(params: {
     } else if (isVideo && params.videoId) {
       const media = await downloadMetaMediaAsBase64(params.videoId);
       if (!media) {
+        console.error(
+          "[wa-bot] VIDEO_DOWNLOAD_FAILED for videoId:",
+          params.videoId
+        );
         await sendWhatsAppMessage({
           to: params.phone,
           customerName: params.customerName,
@@ -1483,11 +1594,11 @@ export async function handleAutoBotReply(params: {
         });
         await supabase.from("whatsapp_messages").insert({
           wa_message_id: null,
-          phone_number: params.phone,
+          phone_number: senderDigits,
           customer_name: params.customerName,
           direction: "outbound",
           message_type: "text",
-          body: `${HANDOVER_PAUSE_MARKER} Video could not be downloaded for AI; transferred to team`,
+          body: `${HANDOVER_PAUSE_MARKER} [REASON: VIDEO_DOWNLOAD_FAILED]`,
           status: "sent",
         });
         await forwardToTeamForHandover({
@@ -1507,10 +1618,12 @@ export async function handleAutoBotReply(params: {
       currentParts.push({
         text: `Analyze this customer video carefully.${cleanCaption ? ` Customer caption: "${cleanCaption}".` : ""}${quotedContext}${inventoryContext}
 
-RULES:
-- If the video shows a damaged/broken/defective product, a wrong item, a complaint, or anything that requires human review/refund/replacement -> reply ONLY: '[TEAM_HANDOVER]'
-- If it is just a normal product showcase/unboxing or a clear question about quantity/price/availability that you can verify from the video or [INVENTORY_LOOKUP], answer briefly in 1 line in the customer's language.
-- If you are unsure or cannot verify the product/price -> reply ONLY: '[TEAM_HANDOVER]'`,
+STRICT DECISION RULES:
+1. **Product Reel / Promo Video:** If the video shows a product with a visible **KD price**, **SKU**, **phone number**, or **product name** (like a Shop & Hope reel/video):
+   - Reply concisely in 1 line: \`✅ Noted: [Product Name / Description] — KD [Price] (1 pc)\` (if SKU is visible or matched in [INVENTORY_LOOKUP], include it).
+   - NEVER trigger \`[TEAM_HANDOVER]\` for a normal product reel where the product or price is visible!
+2. **Normal Showcase / Unboxing / Question:** If it is a clear product video without any damage/complaint, briefly state what product you see and ask if they'd like to order it (or answer their caption question in 1 line, matching their language).
+3. **Damage / Defect / Wrong Item / Complaint ONLY:** Reply ONLY \`[TEAM_HANDOVER]\` **IF** the video clearly shows a **broken, damaged, defective, or wrong item**, or the customer is complaining / asking for a refund or replacement.`,
       });
     } else if (isGetTotalBtn) {
       currentParts.push({
@@ -1518,7 +1631,7 @@ RULES:
       });
     } else {
       currentParts.push({
-        text: `${effectiveTextBody}${quotedContext}${inventoryContext}\n\n[Instruction: Brand-short mode (1 line max, NO "bhai"/"ji bhai"). If sending [[SEND_IMAGE:SKU]] tags, DO NOT repeat a 1-5 text list—write only "Swipe-reply on any photo to select it." If [INVENTORY_LOOKUP] is EMPTY and no [QUOTED_REPLY_CONTEXT], say it is not found in catalog. If customer is selecting a quoted product ("ye", "ye wali", "1 pc"), reply ONLY '✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)' without sending images. Never emit order_json without Name, Area, Block, Street, and House/Building (or Google Maps pin)!]`,
+        text: `${effectiveTextBody}${quotedContext}${inventoryContext}\n\n[Instruction: Brand-short mode (1 line max, NO "bhai"/"ji bhai"). Mirror customer language strictly (Hinglish -> Hinglish, English -> English, Arabic -> Arabic). If sending [[SEND_IMAGE:SKU]] tags, DO NOT repeat a 1-5 text list. If [INVENTORY_LOOKUP] is EMPTY and no [QUOTED_REPLY_CONTEXT], reply briefly that it is not found in catalog. If customer is selecting a quoted product ("ye", "ye wali", "1 pc"), reply ONLY '✅ Noted: [Product Name] ([SKU]) — KD [Price] (1 pc)' without sending images. Never emit order_json without Name, Area, Block, Street, and House/Building (or Google Maps pin)!]`,
       });
     }
 
@@ -1575,7 +1688,7 @@ RULES:
 
       await supabase.from("whatsapp_messages").insert({
         wa_message_id: null,
-        phone_number: params.phone,
+        phone_number: senderDigits,
         customer_name: params.customerName,
         direction: "outbound",
         message_type: "text",
@@ -1651,7 +1764,7 @@ RULES:
 
           await supabase.from("whatsapp_messages").insert({
             wa_message_id: null,
-            phone_number: params.phone,
+            phone_number: senderDigits,
             customer_name: params.customerName,
             direction: "outbound",
             message_type: "text",
